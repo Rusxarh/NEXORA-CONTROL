@@ -200,6 +200,72 @@ def leer_items_de_archivo(nombre_archivo: str, contenido: bytes) -> dict:
     return {"items": items, "invalidas": invalidas}
 
 
+# ---------------------------------------------------------------------------
+# Prompt 11 punto 4 (Prompt 10 punto 0): "caja inteligente" de Baja masiva y
+# Reactivación masiva. Saca placas de un texto tal como venga (una por
+# línea, varias por línea separadas por comas/espacios/punto y coma, con
+# guion "ABC-123", o pegadas sin separador "XYZ789WQU456" = 2 placas, o un
+# chat de WhatsApp exportado). Acepta carro (LLLDDD) y moto (LLLDDL): una
+# baja de una moto que está en la lista no debe quedarse por fuera.
+# ---------------------------------------------------------------------------
+
+_RE_SEPARADORES = re.compile(r"[^A-Z0-9\-]+")
+_RE_PLACAS_PEGADAS = re.compile(r"^(?:[A-Z]{3}[0-9]{2}[A-Z0-9])+$")
+
+
+def extraer_placas(texto: str) -> dict:
+    """{"placas": [...], "omitidos": [...]} -- placas en mayúsculas, sin
+    guion, en el orden en que aparecen y sin repetir; "omitidos" son los
+    pedazos de texto que no son placa (sin repetir), para mostrarlos."""
+    placas, omitidos = [], []
+    vistas_placas, vistos_omitidos = set(), set()
+    for token in _RE_SEPARADORES.split(_sin_tildes(texto or "").upper()):
+        token = token.strip("-")
+        if not token:
+            continue
+        compacto = token.replace("-", "")
+        if len(compacto) % 6 == 0 and _RE_PLACAS_PEGADAS.match(compacto):
+            for i in range(0, len(compacto), 6):
+                placa = compacto[i:i + 6]
+                if placa not in vistas_placas:
+                    vistas_placas.add(placa)
+                    placas.append(placa)
+        elif token not in vistos_omitidos:
+            vistos_omitidos.add(token)
+            omitidos.append(token)
+    return {"placas": placas, "omitidos": omitidos}
+
+
+def extraer_placas_de_archivo(nombre_archivo: str, contenido: bytes) -> dict:
+    """Mismo resultado que extraer_placas, desde un .txt/.csv/.xlsx. Si el
+    CSV/Excel trae una columna "Placa" se lee solo esa (así un banco o un
+    documento de otra columna nunca se confunde con una placa); si no,
+    se busca en todo el contenido."""
+    extension = nombre_archivo.rsplit(".", 1)[-1].lower() if "." in nombre_archivo else ""
+    if extension not in EXTENSIONES_ACEPTADAS:
+        raise FormatoArchivoNoReconocido(
+            f'Formato de archivo no reconocido: ".{extension}". Usa .txt, .csv o .xlsx.'
+        )
+    if extension == "txt":
+        return extraer_placas(contenido.decode("utf-8-sig", errors="replace"))
+
+    filas = leer_filas_csv(contenido) if extension == "csv" else leer_filas_xlsx(contenido)
+    columna_placa = None
+    if filas:
+        for encabezado in filas[0].keys():
+            if MAPA_ENCABEZADOS.get(_normalizar_encabezado(encabezado)) == "placa":
+                columna_placa = encabezado
+                break
+    if columna_placa is not None:
+        valores = [str(f.get(columna_placa) or "") for f in filas]
+    else:
+        # Sin encabezado "Placa": la primera fila también puede ser una
+        # placa (DictReader la tomó como encabezado), se incluye.
+        valores = [str(k or "") for k in (filas[0].keys() if filas else [])]
+        valores += [str(v or "") for f in filas for v in f.values()]
+    return extraer_placas("\n".join(valores))
+
+
 def lotes(items: list, tamano: int = TAMANO_LOTE_CARGA_ARCHIVO):
     """Bloques de `tamano` items, en orden -- generador simple (nunca
     carga todo dos veces en memoria)."""

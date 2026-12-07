@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% block titulo %}{{ textos.titulo[2:] }} · NEXORA{% endblock %}
+
+{#
+  Prompt 11 punto 4: Baja masiva y Reactivación masiva (misma pantalla,
+  `operacion` = 'baja' | 'reactivacion'). Caja inteligente: se pega texto
+  en cualquier formato (o se sube un archivo, que se vuelca en la caja),
+  el contador dice cuántas placas se detectaron y cuántos pedazos se
+  omitieron, "Alistar" deja una placa por línea, y el botón principal abre
+  una confirmación con el conteo real antes de aplicar.
+#}
+
+{% block contenido %}
+{% set seccion_activa = operacion %}
+{% include "_tabs_gestion_masiva.html" %}
+
+<div class="mb-4">
+  <h1 class="text-lg font-semibold text-zinc-100">📦 Gestión Masiva de Placas</h1>
+  <p class="text-xs text-zinc-500 mt-1">{{ textos.titulo }}</p>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+  <section class="lg:col-span-1 card h-fit space-y-3">
+    <h2 class="text-sm font-semibold text-zinc-100">Cómo funciona</h2>
+    <ul class="text-xs text-zinc-500 space-y-1.5 list-disc list-inside">
+      <li>Pega las placas como vengan: una por línea, varias por línea, separadas por comas, espacios o punto y coma, o pegadas (<span class="font-mono">XYZ789WQU456</span> son 2).</li>
+      <li>También puedes pegar un chat de WhatsApp: lo que no sea placa aparece en "omitidos".</li>
+      <li>O sube un archivo <span class="font-mono">.txt</span>, <span class="font-mono">.csv</span> o <span class="font-mono">.xlsx</span>: sus placas se escriben en la caja.</li>
+      {% if operacion == 'baja' %}
+      <li>Dar de baja <strong class="text-zinc-300">no borra</strong> la placa: solo cambia su estado a "baja" y la cámara deja de alertarla.</li>
+      {% else %}
+      <li>Solo se reactivan las placas que estaban dadas de baja. Conservan su fecha de ingreso original.</li>
+      {% endif %}
+      <li>Antes de aplicar se guarda una copia de la base de datos y queda un registro en Auditoría.</li>
+    </ul>
+  </section>
+
+  <section class="lg:col-span-2 card space-y-4">
+    <div class="flex items-center justify-between">
+      <h2 class="text-sm font-semibold text-zinc-100">Placas a {{ textos.verbo }}</h2>
+      <span class="text-xs text-zinc-500">
+        <span id="contador-validas">0</span> placas detectadas ·
+        <a href="#" id="ver-validas" class="underline hover:text-zinc-300">Ver lista</a> ·
+        <span id="contador-omitidos">0</span> omitidos ·
+        <a href="#" id="ver-omitidos" class="underline hover:text-zinc-300">Ver</a>
+      </span>
+    </div>
+
+    <textarea id="caja-placas" rows="12" class="input-field font-mono"
+              placeholder="ABC123&#10;XYZ789, DEF456; GHI012&#10;JKL345MNO678"></textarea>
+
+    <pre id="lista-detalle" class="hidden text-xs font-mono bg-zinc-950 border border-zinc-800 rounded-md p-3 text-zinc-400 whitespace-pre-wrap max-h-48 overflow-auto"></pre>
+
+    <div class="flex flex-wrap gap-2">
+      <button type="button" id="boton-alistar" class="btn-secondary">🧹 Alistar</button>
+      <button type="button" id="boton-aplicar" class="btn-primary">{{ textos.boton }}</button>
+    </div>
+
+    <div class="pt-4 border-t border-zinc-800">
+      <div id="zona-archivo"
+           class="border-2 border-dashed border-zinc-700 rounded-lg p-5 text-center cursor-pointer hover:border-zinc-500 transition"
+           onclick="document.getElementById('input-archivo').click()">
+        <p class="text-sm text-zinc-400">Arrastra un archivo aquí, o</p>
+        <button type="button" class="btn-secondary btn-sm mt-2">📁 Subir archivo</button>
+        <input id="input-archivo" type="file" accept=".txt,.csv,.xlsx,.xlsm" class="hidden">
+      </div>
+    </div>
+
+    <div id="progreso" class="hidden space-y-2">
+      <p id="progreso-texto" class="text-sm text-zinc-300">Procesando…</p>
+      <progress id="progreso-barra" class="w-full" value="0" max="1"></progress>
+    </div>
+
+    <div id="resultado" class="hidden text-sm"></div>
+  </section>
+</div>
+
+<!-- Confirmación con el conteo real -->
+<div id="modal-confirmar" class="hidden fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+  <div class="card max-w-lg w-full space-y-4">
+    <h2 class="text-base font-semibold text-zinc-100">Confirmar {{ textos.titulo[2:]|lower }}</h2>
+    <p id="modal-texto" class="text-sm text-zinc-200"></p>
+    <ul id="modal-detalle" class="text-xs text-zinc-500 space-y-1"></ul>
+    <div class="flex justify-end gap-2">
+      <button type="button" id="modal-cancelar" class="btn-secondary">Cancelar</button>
+      <button type="button" id="modal-confirmar-boton" class="btn-primary">Sí, {{ textos.verbo }}</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var OPERACION = {{ operacion|tojson }};
+  var VERBO = {{ textos.verbo|tojson }};
+  var HECHO = {{ textos.hecho|tojson }};
+  var YA_ESTABAN = {{ textos.ya_estaban|tojson }};
+  var BASE = '/gestion-masiva/' + OPERACION;
+  var POLL_MS = 400;
+
+  var caja = document.getElementById('caja-placas');
+  var elValidas = document.getElementById('contador-validas');
+  var elOmitidos = document.getElementById('contador-omitidos');
+  var elDetalle = document.getElementById('lista-detalle');
+  var elProgreso = document.getElementById('progreso');
+  var elProgresoTexto = document.getElementById('progreso-texto');
+  var elProgresoBarra = document.getElementById('progreso-barra');
+  var elResultado = document.getElementById('resultado');
+  var modal = document.getElementById('modal-confirmar');
+  var ultimaRevision = null;
+  var temporizador = null;
+
+  function mostrarResultado(texto, esError) {
+    elResultado.textContent = texto;
+    elResultado.className = 'text-sm ' + (esError ? 'text-red-300' : 'text-emerald-300');
+  }
+
+  function pintarContadores(r) {
+    ultimaRevision = r;
+    elValidas.textContent = r.placas.length;
+    elOmitidos.textContent = r.total_omitidos;
+  }
+
+  function revisar() {
+    var datos = new FormData();
+    datos.append('texto', caja.value);
+    return fetch(BASE + '/revisar', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) { if (r.ok) pintarContadores(r); return r; });
+  }
+
+  caja.addEventListener('input', function () {
+    clearTimeout(temporizador);
+    temporizador = setTimeout(revisar, 350);
+  });
+
+  function mostrarLista(lista, total) {
+    var texto = lista.join('\n') || '(vacío)';
+    if (total > lista.length) texto += '\n… y ' + (total - lista.length) + ' más';
+    elDetalle.textContent = texto;
+    elDetalle.classList.remove('hidden');
+  }
+  document.getElementById('ver-validas').addEventListener('click', function (e) {
+    e.preventDefault();
+    revisar().then(function (r) { if (r.ok) mostrarLista(r.placas.slice(0, 500), r.placas.length); });
+  });
+  document.getElementById('ver-omitidos').addEventListener('click', function (e) {
+    e.preventDefault();
+    revisar().then(function (r) { if (r.ok) mostrarLista(r.omitidos, r.total_omitidos); });
+  });
+
+  document.getElementById('boton-alistar').addEventListener('click', function () {
+    revisar().then(function (r) {
+      if (!r.ok) return;
+      caja.value = r.placas.join('\n');
+      elDetalle.classList.add('hidden');
+    });
+  });
+
+  function lineaDetalle(texto) {
+    var li = document.createElement('li');
+    li.textContent = texto;
+    return li;
+  }
+
+  document.getElementById('boton-aplicar').addEventListener('click', function () {
+    elResultado.className = 'hidden';
+    revisar().then(function (r) {
+      if (!r.ok || r.placas.length === 0) {
+        mostrarResultado('No se encontró ninguna placa en la caja.', true);
+        return;
+      }
+      var detalle = document.getElementById('modal-detalle');
+      detalle.innerHTML = '';
+      if (r.total_aplicables === 0) {
+        document.getElementById('modal-texto').textContent =
+          'Ninguna de las ' + r.placas.length + ' placas se puede ' + VERBO + '.';
+        document.getElementById('modal-confirmar-boton').classList.add('hidden');
+      } else {
+        document.getElementById('modal-texto').textContent =
+          'Vas a ' + VERBO + ' ' + r.total_aplicables + ' placa' + (r.total_aplicables === 1 ? '' : 's') + '.';
+        document.getElementById('modal-confirmar-boton').classList.remove('hidden');
+      }
+      if (r.total_ya_estaban) detalle.appendChild(lineaDetalle(r.total_ya_estaban + ' ' + YA_ESTABAN + ' (no se tocan): ' + r.ya_estaban.slice(0, 20).join(', ') + (r.total_ya_estaban > 20 ? '…' : '')));
+      if (r.total_no_existen) detalle.appendChild(lineaDetalle(r.total_no_existen + ' no existen en la base: ' + r.no_existen.slice(0, 20).join(', ') + (r.total_no_existen > 20 ? '…' : '')));
+      if (r.total_omitidos) detalle.appendChild(lineaDetalle(r.total_omitidos + ' pedazo(s) de texto omitidos (no son placas).'));
+      modal.classList.remove('hidden');
+    });
+  });
+
+  document.getElementById('modal-cancelar').addEventListener('click', function () {
+    modal.classList.add('hidden');
+  });
+
+  function vigilar(jobId) {
+    fetch(BASE + '/progreso/' + jobId)
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok) { elProgreso.classList.add('hidden'); mostrarResultado('No se pudo seguir el avance.', true); return; }
+        elProgresoBarra.max = d.total || 1;
+        elProgresoBarra.value = d.procesadas;
+        elProgresoTexto.textContent = 'Procesando ' + d.procesadas + ' de ' + d.total + '…';
+        if (d.estado === 'error') { elProgreso.classList.add('hidden'); mostrarResultado('No se pudo aplicar: ' + (d.error || 'error desconocido'), true); return; }
+        if (d.estado === 'listo') {
+          elProgreso.classList.add('hidden');
+          var s = d.resumen;
+          var partes = [s.aplicadas + ' ' + HECHO];
+          if (s.ya_estaban) partes.push(s.ya_estaban + ' ' + YA_ESTABAN);
+          if (s.no_existen) partes.push(s.no_existen + ' no existen en la base');
+          mostrarResultado('Listo: ' + partes.join(' · ') + '. Quedó registrado en Auditoría.', false);
+          caja.value = '';
+          pintarContadores({ placas: [], total_omitidos: 0 });
+          return;
+        }
+        setTimeout(function () { vigilar(jobId); }, POLL_MS);
+      })
+      .catch(function () { setTimeout(function () { vigilar(jobId); }, POLL_MS); });
+  }
+
+  document.getElementById('modal-confirmar-boton').addEventListener('click', function () {
+    modal.classList.add('hidden');
+    var datos = new FormData();
+    datos.append('texto', caja.value);
+    datos.append('confirmar', 'SI');
+    elProgresoTexto.textContent = 'Guardando copia de la base y empezando…';
+    elProgresoBarra.removeAttribute('value');
+    elProgreso.classList.remove('hidden');
+    fetch(BASE + '/aplicar', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) { elProgreso.classList.add('hidden'); mostrarResultado(r.error || 'No se pudo aplicar.', true); return; }
+        vigilar(r.job_id);
+      })
+      .catch(function () { elProgreso.classList.add('hidden'); mostrarResultado('No se pudo aplicar (sin conexión).', true); });
+  });
+
+  // Archivo: sus placas se escriben en la caja y sigue el mismo camino.
+  var zona = document.getElementById('zona-archivo');
+  var input = document.getElementById('input-archivo');
+  function subir(archivo) {
+    if (!archivo) return;
+    elResultado.className = 'hidden';
+    elProgresoTexto.textContent = 'Leyendo "' + archivo.name + '"…';
+    elProgresoBarra.removeAttribute('value');
+    elProgreso.classList.remove('hidden');
+    var datos = new FormData();
+    datos.append('archivo', archivo);
+    fetch(BASE + '/archivo', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        elProgreso.classList.add('hidden');
+        if (!r.ok) { mostrarResultado(r.error || 'No se pudo leer el archivo.', true); return; }
+        caja.value = r.placas.join('\n');
+        pintarContadores(r);
+        mostrarResultado('"' + archivo.name + '": ' + r.placas.length + ' placas detectadas' +
+          (r.total_omitidos ? ', ' + r.total_omitidos + ' omitidos' : '') + '. Revisa y pulsa "' +
+          document.getElementById('boton-aplicar').textContent.trim() + '".', false);
+      })
+      .catch(function () { elProgreso.classList.add('hidden'); mostrarResultado('No se pudo subir el archivo (sin conexión).', true); });
+  }
+  input.addEventListener('change', function () { subir(input.files[0]); input.value = ''; });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    zona.addEventListener(ev, function (e) { e.preventDefault(); zona.classList.add('border-zinc-500'); });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    zona.addEventListener(ev, function (e) { e.preventDefault(); zona.classList.remove('border-zinc-500'); });
+  });
+  zona.addEventListener('drop', function (e) {
+    var archivo = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (archivo) subir(archivo);
+  });
+})();
+</script>
+{% endblock %}

@@ -33,10 +33,13 @@ construye como int/float); nunca se le aplica ninguna conversión numérica.
 
 import calendar
 import json
+import threading
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse
 
 import database as db
 import usuarios
@@ -446,3 +449,222 @@ def cancelar_estudio(
     db.cambiar_estado_estudio(estudio_id, "CANCELADO")
     db.registrar_log(usuario_actual["id"], "ESTUDIO_CANCELADO", observaciones=f"Estudio #{estudio_id} cancelado por el Admin.")
     return _volver_con_filtros(periodo, q, estado, 1, "", "Estudio cancelado. Los resultados obtenidos se conservan.", "info")
+
+
+# ---------------------------------------------------------------------------
+# Prompt 11 punto 4 (Prompt 10 punto 0): Baja masiva y Reactivación masiva.
+#
+# Flujo (igual para las dos): pegar texto en cualquier formato o subir un
+# .txt/.csv/.xlsx -> "revisar" cuenta placas detectadas, omitidos y
+# cuántas cambiarían (y cuáles no existen o ya estaban así) -> modal de
+# confirmación con el conteo ("Vas a dar de baja 30 placas") -> "aplicar"
+# (exige confirmar=SI, igual que la baja individual) en un hilo aparte,
+# por lotes, con barra de avance. Antes de tocar nada, copia de
+# MasterPlacas.db (db.respaldar_base). Al final, UN solo registro de
+# auditoría con el resumen. La baja solo cambia el estado: nunca borra.
+#
+# Los trabajos viven en memoria, como los de Carga masiva desde archivo
+# (vehiculos._TRABAJOS_CARGA_ARCHIVO): es algo que el Admin mira en
+# pantalla, no debe sobrevivir un reinicio.
+# ---------------------------------------------------------------------------
+
+TAMANO_LOTE_OPERACION_MASIVA = 500
+MAXIMO_EN_LISTA = 200  # listas que viajan al navegador para "Ver"; los conteos son siempre los reales
+
+TEXTOS_OPERACION = {
+    "baja": {
+        "titulo": "📤 Baja masiva",
+        "verbo": "dar de baja",
+        "boton": "Dar de baja",
+        "hecho": "dadas de baja",
+        "ya_estaban": "ya estaban de baja",
+        "accion_log": "BAJA_MASIVA",
+    },
+    "reactivacion": {
+        "titulo": "🔄 Reactivación masiva",
+        "verbo": "reactivar",
+        "boton": "Reactivar",
+        "hecho": "reactivadas",
+        "ya_estaban": "ya estaban activas",
+        "accion_log": "REACTIVACION_MASIVA",
+    },
+}
+
+_TRABAJOS_OPERACION_MASIVA: dict = {}
+_LOCK_TRABAJOS_OPERACION_MASIVA = threading.Lock()
+
+
+def _operacion_valida(operacion: str) -> bool:
+    return operacion in db.OPERACIONES_MASIVAS
+
+
+def _no_encontrada():
+    return JSONResponse({"ok": False, "error": "Operación no reconocida."}, status_code=404)
+
+
+def revisar_placas_para_operacion(extraido: dict, operacion: str) -> dict:
+    """Respuesta de "revisar": conteos reales y listas recortadas para la
+    pantalla. `placas` va completa: es lo que "Alistar" escribe en la caja."""
+    clasificadas = db.clasificar_placas_para_operacion(extraido["placas"], operacion)
+    return {
+        "ok": True,
+        "placas": extraido["placas"],
+        "omitidos": extraido["omitidos"][:MAXIMO_EN_LISTA],
+        "total_omitidos": len(extraido["omitidos"]),
+        **{clave: lista[:MAXIMO_EN_LISTA] for clave, lista in clasificadas.items()},
+        **{f"total_{clave}": len(lista) for clave, lista in clasificadas.items()},
+    }
+
+
+def _resumen_para_log(operacion: str, resumen: dict, origen: str) -> str:
+    textos = TEXTOS_OPERACION[operacion]
+    aplicadas = resumen["aplicables"]
+    muestra = ", ".join(aplicadas[:50]) + (f"… y {len(aplicadas) - 50} más" if len(aplicadas) > 50 else "")
+    return (
+        f"{textos['titulo'][2:]} ({origen}): {len(aplicadas)} {textos['hecho']}, "
+        f"{len(resumen['ya_estaban'])} {textos['ya_estaban']}, {len(resumen['no_existen'])} no existen en la base"
+        + (f". Placas: {muestra}" if aplicadas else ".")
+    )
+
+
+def ejecutar_operacion_masiva(placas: list, operacion: str, usuario_id: int, origen: str = "web",
+                              al_avanzar=None) -> dict:
+    """Lógica pura (sin HTTP): copia de la base, lotes, un único log.
+    `al_avanzar(procesadas)` se llama después de cada lote."""
+    resumen = {"aplicables": [], "ya_estaban": [], "no_existen": []}
+    if not placas:
+        return resumen
+    marca = datetime.now().strftime("%Y%m%d-%H%M%S")
+    db.respaldar_base(f"antes-{operacion}-masiva-{marca}")
+    procesadas = 0
+    for i in range(0, len(placas), TAMANO_LOTE_OPERACION_MASIVA):
+        lote = placas[i:i + TAMANO_LOTE_OPERACION_MASIVA]
+        parcial = db.aplicar_operacion_masiva(lote, operacion)
+        for clave in resumen:
+            resumen[clave].extend(parcial[clave])
+        procesadas += len(lote)
+        if al_avanzar:
+            al_avanzar(procesadas)
+    db.registrar_log(usuario_id, TEXTOS_OPERACION[operacion]["accion_log"], None,
+                     _resumen_para_log(operacion, resumen, origen))
+    return resumen
+
+
+def _trabajo_en_segundo_plano(job_id: str, placas: list, operacion: str, usuario_id: int):
+    def al_avanzar(procesadas):
+        with _LOCK_TRABAJOS_OPERACION_MASIVA:
+            _TRABAJOS_OPERACION_MASIVA[job_id]["procesadas"] = procesadas
+
+    try:
+        resumen = ejecutar_operacion_masiva(placas, operacion, usuario_id, "web", al_avanzar)
+    except Exception as e:
+        with _LOCK_TRABAJOS_OPERACION_MASIVA:
+            _TRABAJOS_OPERACION_MASIVA[job_id].update(estado="error", error=str(e))
+        return
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        _TRABAJOS_OPERACION_MASIVA[job_id].update(estado="listo", resumen={
+            "aplicadas": len(resumen["aplicables"]),
+            "ya_estaban": len(resumen["ya_estaban"]),
+            "no_existen": len(resumen["no_existen"]),
+        })
+
+
+@router.get("/gestion-masiva/baja")
+def baja_masiva_vista(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    return _vista_operacion_masiva(request, usuario_actual, "baja")
+
+
+@router.get("/gestion-masiva/reactivacion")
+def reactivacion_masiva_vista(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    return _vista_operacion_masiva(request, usuario_actual, "reactivacion")
+
+
+def _vista_operacion_masiva(request: Request, usuario_actual: dict, operacion: str):
+    return templates.TemplateResponse(
+        request,
+        "operacion_masiva.html",
+        {
+            "request": request,
+            "usuario_actual": usuario_actual,
+            "operacion": operacion,
+            "textos": TEXTOS_OPERACION[operacion],
+            "ruta_activa": "gestion_masiva",
+        },
+    )
+
+
+@router.post("/gestion-masiva/{operacion}/revisar")
+def revisar_operacion_masiva(
+    operacion: str,
+    texto: str = Form(""),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    import carga_archivos
+
+    if not _operacion_valida(operacion):
+        return _no_encontrada()
+    return revisar_placas_para_operacion(carga_archivos.extraer_placas(texto), operacion)
+
+
+@router.post("/gestion-masiva/{operacion}/archivo")
+def archivo_operacion_masiva(
+    operacion: str,
+    archivo: UploadFile = File(...),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    """Lee el archivo y devuelve lo mismo que "revisar": la página escribe
+    las placas en la caja y sigue el mismo camino de confirmación."""
+    import carga_archivos
+
+    if not _operacion_valida(operacion):
+        return _no_encontrada()
+    try:
+        extraido = carga_archivos.extraer_placas_de_archivo(archivo.filename or "", archivo.file.read())
+    except carga_archivos.FormatoArchivoNoReconocido as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"No se pudo leer el archivo: {e}"}, status_code=400)
+    return revisar_placas_para_operacion(extraido, operacion)
+
+
+@router.post("/gestion-masiva/{operacion}/aplicar")
+def aplicar_operacion_masiva_ruta(
+    operacion: str,
+    texto: str = Form(""),
+    confirmar: str = Form(""),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    import carga_archivos
+
+    if not _operacion_valida(operacion):
+        return _no_encontrada()
+    # Misma regla que la baja individual: nada se aplica sin la
+    # confirmación explícita del modal.
+    if confirmar != "SI":
+        return JSONResponse({"ok": False, "error": "Falta la confirmación."}, status_code=400)
+    placas = carga_archivos.extraer_placas(texto)["placas"]
+    if not placas:
+        return JSONResponse({"ok": False, "error": "No se encontró ninguna placa."}, status_code=400)
+
+    job_id = uuid.uuid4().hex
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        _TRABAJOS_OPERACION_MASIVA[job_id] = {
+            "operacion": operacion, "total": len(placas), "procesadas": 0,
+            "estado": "en_curso", "resumen": None, "error": None,
+        }
+    threading.Thread(
+        target=_trabajo_en_segundo_plano,
+        args=(job_id, placas, operacion, usuario_actual["id"]),
+        daemon=True,
+    ).start()
+    return {"ok": True, "job_id": job_id}
+
+
+@router.get("/gestion-masiva/{operacion}/progreso/{job_id}")
+def progreso_operacion_masiva(operacion: str, job_id: str, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        trabajo = _TRABAJOS_OPERACION_MASIVA.get(job_id)
+        trabajo = dict(trabajo) if trabajo else None
+    if trabajo is None or trabajo["operacion"] != operacion:
+        return JSONResponse({"ok": False, "error": "Trabajo no encontrado."}, status_code=404)
+    return {"ok": True, **trabajo}

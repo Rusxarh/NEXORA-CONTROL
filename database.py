@@ -1406,6 +1406,80 @@ def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None
 
 
 # ---------------------------------------------------------------------------
+# Prompt 11 punto 4 (Prompt 10 punto 0): Baja masiva y Reactivación masiva.
+# Solo cambian el ESTADO de filas que ya existen -- nunca borran una fila
+# ni tocan la fecha de ingreso. Trabajan por lotes (el llamador decide el
+# tamaño y lleva la barra de avance) y NO dejan un log por placa: quien
+# llama deja un único registro de auditoría al final con el resumen.
+# ---------------------------------------------------------------------------
+
+OPERACIONES_MASIVAS = {
+    # operación -> (estado que debe tener la placa para cambiarla, estado nuevo)
+    "baja": ("activo", "baja"),
+    "reactivacion": ("baja", "activo"),
+}
+
+
+def clasificar_placas_para_operacion(placas: list, operacion: str) -> dict:
+    """Sin escribir nada: de `placas` (ya normalizadas, sin repetir),
+    cuáles cambiarían con `operacion` ("aplicables"), cuáles ya están en
+    el estado final ("ya_estaban") y cuáles no existen en la base. Sirve
+    para la confirmación ("Vas a dar de baja 30 placas")."""
+    estado_requerido, _ = OPERACIONES_MASIVAS[operacion]
+    estados = {}
+    with get_connection() as conn:
+        for i in range(0, len(placas), 900):
+            lote = placas[i:i + 900]
+            marcas = ",".join("?" * len(lote))
+            for fila in conn.execute(f"SELECT placa, estado FROM vehiculos WHERE placa IN ({marcas})", lote):
+                estados[fila["placa"]] = fila["estado"]
+    resultado = {"aplicables": [], "ya_estaban": [], "no_existen": []}
+    for placa in placas:
+        if placa not in estados:
+            resultado["no_existen"].append(placa)
+        elif estados[placa] == estado_requerido:
+            resultado["aplicables"].append(placa)
+        else:
+            resultado["ya_estaban"].append(placa)
+    return resultado
+
+
+def aplicar_operacion_masiva(placas: list, operacion: str) -> dict:
+    """Un lote (máximo 900 placas, límite de parámetros de SQLite) en UNA
+    transacción. Baja: estado='baja', fecha_baja y actualizado_en = ahora.
+    Reactivación: estado='activo', fecha_baja=NULL, actualizado_en = ahora
+    (la fecha de ingreso original se conserva). Solo toca las placas que
+    estaban en el estado de partida: una baja nunca "re-baja" una placa ya
+    dada de baja (no le cambia su fecha_baja) y una reactivación solo toca
+    las dadas de baja. Devuelve el mismo dict que
+    clasificar_placas_para_operacion, con "aplicables" = las que cambiaron."""
+    if len(placas) > 900:
+        raise ValorInvalidoError("Un lote de operación masiva admite máximo 900 placas")
+    estado_requerido, estado_nuevo = OPERACIONES_MASIVAS[operacion]
+    if operacion == "baja":
+        campos = "estado = 'baja', fecha_baja = datetime('now', 'localtime')"
+    else:
+        campos = "estado = 'activo', fecha_baja = NULL"
+    with get_connection() as conn:
+        marcas = ",".join("?" * len(placas)) if placas else "NULL"
+        estados = {f["placa"]: f["estado"] for f in conn.execute(
+            f"SELECT placa, estado FROM vehiculos WHERE placa IN ({marcas})", placas)}
+        aplicables = [p for p in placas if estados.get(p) == estado_requerido]
+        if aplicables:
+            marcas = ",".join("?" * len(aplicables))
+            conn.execute(
+                f"""UPDATE vehiculos SET {campos}, actualizado_en = datetime('now', 'localtime')
+                    WHERE estado = ? AND placa IN ({marcas})""",
+                [estado_requerido, *aplicables],
+            )
+    return {
+        "aplicables": aplicables,
+        "ya_estaban": [p for p in placas if estados.get(p) == estado_nuevo],
+        "no_existen": [p for p in placas if p not in estados],
+    }
+
+
+# ---------------------------------------------------------------------------
 # CRUD: logs_auditoria
 # ---------------------------------------------------------------------------
 
