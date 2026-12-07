@@ -107,7 +107,13 @@ CREATE TABLE IF NOT EXISTS nexcam_dispositivos (
     last_seen     TEXT,
     pending       INTEGER NOT NULL DEFAULT 0,
     user_name     TEXT,
-    created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    cam_modelo      TEXT,
+    cam_perfil      TEXT,
+    cam_resolucion  TEXT,
+    cam_lecturas_s  REAL,
+    cam_ms_cuadro   REAL,
+    cam_actualizado TEXT
 );
 
 CREATE TABLE IF NOT EXISTS nexcam_tokens (
@@ -185,6 +191,68 @@ def inicializar_nexcam_db():
     """Crea las tablas nexcam_ si no existen. Seguro llamarla varias veces."""
     with db.get_connection() as conn:
         conn.executescript(SCHEMA_NEXCAM_SQL)
+    _migrar_columnas_camara()
+
+
+# App 0.6.2: datos TÉCNICOS de la cámara de cada teléfono (NEXCAM → Teléfonos).
+# Nada personal: modelo, perfil de lectura, resolución, lecturas/s, ms por cuadro.
+COLUMNAS_CAMARA = {
+    "cam_modelo": "TEXT",
+    "cam_perfil": "TEXT",
+    "cam_resolucion": "TEXT",
+    "cam_lecturas_s": "REAL",
+    "cam_ms_cuadro": "REAL",
+    "cam_actualizado": "TEXT",
+}
+PERFILES_CAMARA = ("normal", "detalle", "rapida", "respaldo")
+_RE_RESOLUCION = re.compile(r"^\d{2,5}x\d{2,5}$")
+
+
+def _migrar_columnas_camara():
+    """Aditiva e idempotente; copia de la base antes, solo si falta alguna columna."""
+    with db.get_connection() as conn:
+        existentes = {f["name"] for f in conn.execute("PRAGMA table_info(nexcam_dispositivos)")}
+    faltan = [c for c in COLUMNAS_CAMARA if c not in existentes]
+    if not faltan:
+        return
+    db.respaldar_base("antes-camara-telefonos-0.6.2")
+    with db.get_connection() as conn:
+        for columna in faltan:
+            conn.execute(f"ALTER TABLE nexcam_dispositivos ADD COLUMN {columna} {COLUMNAS_CAMARA[columna]}")
+
+
+def _numero(valor, maximo: float) -> Optional[float]:
+    try:
+        n = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return round(n, 1) if 0 <= n <= maximo else None
+
+
+def guardar_datos_camara(device_uuid: str, datos) -> bool:
+    """
+    Lo que manda la app 0.6.2 junto con el latido (/api/operator/status).
+    Lista blanca y validación: lo que no cumple se guarda como vacío; si no
+    llega nada válido, no se toca la fila. Devuelve True si guardó algo.
+    """
+    if not isinstance(datos, dict):
+        return False
+    modelo = datos.get("modelo")
+    modelo = modelo.strip()[:80] if isinstance(modelo, str) and modelo.strip() else None
+    perfil = datos.get("perfil") if datos.get("perfil") in PERFILES_CAMARA else None
+    resolucion = datos.get("resolucion")
+    resolucion = resolucion if isinstance(resolucion, str) and _RE_RESOLUCION.match(resolucion) else None
+    lecturas = _numero(datos.get("lecturas_s"), 30)
+    ms = _numero(datos.get("ms_cuadro"), 10_000)
+    if all(v is None for v in (modelo, perfil, resolucion, lecturas, ms)):
+        return False
+    with db.get_connection() as conn:
+        conn.execute(
+            """UPDATE nexcam_dispositivos SET cam_modelo = ?, cam_perfil = ?, cam_resolucion = ?,
+               cam_lecturas_s = ?, cam_ms_cuadro = ?, cam_actualizado = ? WHERE device_uuid = ?""",
+            (modelo, perfil, resolucion, lecturas, ms, datetime.now().strftime(FORMATO_FECHA), device_uuid),
+        )
+    return True
 
 
 # ---------------------------------------------------------------------------

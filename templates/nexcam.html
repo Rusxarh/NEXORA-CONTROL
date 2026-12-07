@@ -34,6 +34,7 @@
             <th class="table-head-cell">Dispositivo</th>
             <th class="table-head-cell">Usuario</th>
             <th class="table-head-cell">Estado</th>
+            <th class="table-head-cell" title="Lo informa la app NEXCAM 0.6.2 o posterior">Cámara</th>
             <th class="table-head-cell">En línea</th>
             <th class="table-head-cell">Última vez</th>
             <th class="table-head-cell text-right">Acción</th>
@@ -56,6 +57,19 @@
               <span class="badge-warning">Pendiente</span>
               {% endif %}
             </td>
+            <td class="table-cell text-xs whitespace-nowrap">
+              {% if d.cam_perfil or d.cam_resolucion or d.cam_modelo %}
+              {% set nombres_perfil = {'normal': '⭐ Normal', 'detalle': '🔍 Más detalle', 'rapida': '⚡ Más rápida', 'respaldo': '⚠️ Respaldo'} %}
+              <p class="text-zinc-200">{{ d.cam_modelo or '—' }}</p>
+              <p class="text-zinc-400">{{ nombres_perfil.get(d.cam_perfil, '—') }} · {{ d.cam_resolucion or '—' }}</p>
+              <p class="text-zinc-500">
+                {{ ('%.1f' % d.cam_lecturas_s).replace('.', ',') if d.cam_lecturas_s is not none else '—' }} lecturas/s
+                · {{ ('%.0f' % d.cam_ms_cuadro) if d.cam_ms_cuadro is not none else '—' }} ms por cuadro
+              </p>
+              {% else %}
+              <span class="text-zinc-600">Sin datos (app anterior a 0.6.2)</span>
+              {% endif %}
+            </td>
             <td class="table-cell">
               {% if d.online %}<span class="badge-success">En línea</span>{% else %}<span class="badge-neutral">Fuera de línea</span>{% endif %}
             </td>
@@ -75,7 +89,7 @@
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="6" class="px-5 py-8 text-center text-zinc-500 text-sm">Ningún teléfono se ha registrado todavía.</td></tr>
+          <tr><td colspan="7" class="px-5 py-8 text-center text-zinc-500 text-sm">Ningún teléfono se ha registrado todavía.</td></tr>
           {% endfor %}
         </tbody>
       </table>

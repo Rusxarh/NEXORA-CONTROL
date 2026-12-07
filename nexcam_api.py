@@ -406,6 +406,10 @@ async def operator_status(request: Request, authorization: Optional[str] = Heade
     b = await _cuerpo(request)
     pending = b.get("pending") or 0
     nexcam_db.marcar_pendientes(sesion["device_uuid"], pending)
+    # App 0.6.2: datos técnicos de la cámara (modelo, perfil, resolución,
+    # lecturas/s, ms por cuadro). Validados con lista blanca; nada personal.
+    if b.get("camara") is not None:
+        nexcam_db.guardar_datos_camara(sesion["device_uuid"], b.get("camara"))
     broadcast("connectivity", {"device_uuid": sesion["device_uuid"], "online": True, "pending": pending})
     return {"ok": True, "serverTime": _ahora_ms()}
 
