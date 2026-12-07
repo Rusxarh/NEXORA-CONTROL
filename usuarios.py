@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 import camara
 import database as db
+import seguridad
 from templates import templates
 
 router = APIRouter()
@@ -245,6 +246,23 @@ def login_procesar(
     siguiente: str = Form("/"),
 ):
     destino = siguiente if _es_ruta_segura(siguiente) else "/"
+    ip = seguridad.ip_cliente(request)
+
+    # Prompt 11 punto 2: 5 fallos por usuario o IP en 15 min -> 15 min de
+    # bloqueo (aunque luego la contraseña sea la correcta).
+    if seguridad.limite_login.segundos_bloqueado(username, ip):
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {
+                "request": request,
+                "siguiente": destino,
+                "mensaje": seguridad.MENSAJE_BLOQUEO,
+                "tipo_mensaje": "error",
+            },
+            status_code=429,
+        )
+
     usuario = db.obtener_usuario_por_username(username.strip())
 
     credenciales_validas = (
@@ -254,6 +272,7 @@ def login_procesar(
     )
 
     if not credenciales_validas:
+        seguridad.limite_login.registrar_fallo(username, ip)
         return templates.TemplateResponse(
             request,
             "login.html",
@@ -285,6 +304,7 @@ def login_procesar(
             status_code=403,
         )
 
+    seguridad.limite_login.registrar_exito(username, ip)
     db.actualizar_ultimo_acceso(usuario["id"], datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     token = db.crear_sesion(usuario["id"])
     response = RedirectResponse(url=destino, status_code=HTTP_303_SEE_OTHER)
@@ -294,8 +314,10 @@ def login_procesar(
         max_age=60 * 60 * db.DURACION_SESION_HORAS,
         httponly=True,
         samesite="lax",
-        # secure=True queda pendiente para cuando la app se sirva por HTTPS;
-        # en http://127.0.0.1 (desarrollo) el navegador descartaría la cookie.
+        # Prompt 11 punto 2: secure cuando se entra por HTTPS (el túnel de
+        # Cloudflare, X-Forwarded-Proto); por http://127.0.0.1 o la red de
+        # la oficina el navegador la descartaría, así que ahí no.
+        secure=seguridad.es_https(request),
     )
     return response
 

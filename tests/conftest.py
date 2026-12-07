@@ -14,6 +14,7 @@ import database as db
 import nexcam_api
 import nexcam_db
 import nexcam_telegram
+import seguridad
 
 
 @pytest.fixture()
@@ -33,8 +34,15 @@ def cliente(tmp_path, monkeypatch):
     # Evita que los oyentes (bot) de reloads anteriores se acumulen entre pruebas.
     nexcam_api._oyentes.clear()
     nexcam_api._suscriptores_sse.clear()
+    nexcam_api._suscriptores_app.clear()
+    # Prompt 11 punto 2: el límite de intentos de login vive en memoria;
+    # cada prueba empieza sin fallos acumulados de otra.
+    seguridad.limite_login.reiniciar()
 
     import main
 
     importlib.reload(main)
-    return TestClient(main.app)
+    # Como si la petición viniera de la propia PC (127.0.0.1): Consulta y
+    # /rgm/trabajador/* solo atienden peticiones locales. Las pruebas de
+    # "desde internet" crean su propio cliente con otra IP.
+    return TestClient(main.app, client=("127.0.0.1", 50000))

@@ -487,12 +487,19 @@ class BotTelegram:
         mb = tamano / 1024 / 1024
         if tamano > LIMITE_TELEGRAM_BYTES:
             self.log(f"Telegram: el APK pesa {mb:.1f} MB y Telegram solo deja enviar 50 MB.")
-            try:
-                import main
+            import seguridad
 
-                base_url = f"http://{main._detectar_ip_red_local()}:8000"
-            except Exception:
-                base_url = "http://127.0.0.1:8000"
+            # Prompt 11 punto 2: con el túnel, el enlace sirve desde
+            # cualquier red (NEXORA_URL_PUBLICA en .env); si no hay, el de
+            # la red de la oficina, como antes.
+            base_url = seguridad.url_publica()
+            if not base_url:
+                try:
+                    import main
+
+                    base_url = f"http://{main._detectar_ip_red_local()}:8000"
+                except Exception:
+                    base_url = "http://127.0.0.1:8000"
             url = crear_enlace_apk_temporal(base_url)
             return self._texto(
                 chat_id,
@@ -1160,6 +1167,14 @@ class BotTelegram:
                  f"ID: <code>{_esc(p['device_uuid'])}</code>")
             self._a_todos(t, aun_en_silencio=True, chats=self._chats_admin(),
                            extra={"reply_markup": {"inline_keyboard": [[{"text": "✅ Autorizar", "callback_data": f"auth:{p['device_uuid']}"}]]}})
+            return
+        if evento == "seguridad.login_bloqueado":
+            # Prompt 11 punto 2: 5 intentos fallidos de entrar (web o app).
+            self._a_todos(
+                f"🔐 Intentos fallidos de entrar como <b>{_esc(p.get('usuario') or '(vacío)')}</b> "
+                f"desde <code>{_esc(p.get('ip') or 'desconocida')}</code>. Quedó bloqueado 15 minutos.",
+                aun_en_silencio=True, chats=self._chats_admin(),
+            )
             return
         if evento == "device.revoked":
             self._cerrar_sesion(p.get("device_uuid"))

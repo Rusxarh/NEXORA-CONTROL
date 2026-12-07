@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 import camara
 import database as db
 import nexcam_db
+import seguridad
 import usuarios
 
 router = APIRouter()
@@ -122,6 +123,21 @@ def suscribir(fn):
     _asegurar_hilo_oyentes_prioritario()
 
 
+# Prompt 11 punto 2: /app/stream no exige sesión (la app 0.6.0 abre el
+# EventSource sin cabeceras) y está publicada en internet por el túnel.
+# Antes repetía TODOS los eventos -- incluido rgm.resultado con deudor,
+# documento, acreedor y procesos. Ahora solo lleva los tres avisos que la
+# app escucha (services/realtime.js), y solo con el device_uuid. El resto
+# sigue yendo por /rgm/stream, detrás de sesión de Admin.
+EVENTOS_APP = {"device.authorized", "device.revoked", "plates.updated"}
+_suscriptores_app: list = []
+
+
+def _mensaje_para_app(evento: str, payload: dict) -> str:
+    minimo = {"device_uuid": payload.get("device_uuid")} if evento.startswith("device.") else {}
+    return f"event: {evento}\ndata: {json.dumps(minimo, ensure_ascii=False)}\n\n"
+
+
 def broadcast(evento: str, payload: dict):
     mensaje = f"event: {evento}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
     for cola in list(_suscriptores_sse):
@@ -129,6 +145,13 @@ def broadcast(evento: str, payload: dict):
             cola.put_nowait(mensaje)
         except asyncio.QueueFull:
             pass
+    if evento in EVENTOS_APP:
+        mensaje_app = _mensaje_para_app(evento, payload)
+        for cola in list(_suscriptores_app):
+            try:
+                cola.put_nowait(mensaje_app)
+            except asyncio.QueueFull:
+                pass
     if _oyentes:
         if evento in EVENTOS_ALTA_PRIORIDAD:
             _asegurar_hilo_oyentes_prioritario()
@@ -213,10 +236,19 @@ def device_status(device_uuid: str = ""):
 async def auth_login(request: Request, x_device_uuid: Optional[str] = Header(None, alias="X-Device-UUID")):
     b = await _cuerpo(request)
     device_uuid = b.get("device_uuid") or x_device_uuid
+    username = str(b.get("username") or "")
+    ip = seguridad.ip_cliente(request)
+    # Prompt 11 punto 2: el mismo límite que el login web (cuentan juntos).
+    if seguridad.limite_login.segundos_bloqueado(username, ip):
+        raise HTTPException(status_code=429, detail={"code": "TOO_MANY_ATTEMPTS",
+                                                     "message": seguridad.MENSAJE_BLOQUEO})
     try:
-        resultado = nexcam_db.iniciar_sesion(b.get("username") or "", b.get("password") or "", device_uuid)
+        resultado = nexcam_db.iniciar_sesion(username, b.get("password") or "", device_uuid)
     except nexcam_db.ErrorNexcamAPI as e:
+        if e.code == "BAD_CREDENTIALS":
+            seguridad.limite_login.registrar_fallo(username, ip)
         _error_json(e)
+    seguridad.limite_login.registrar_exito(username, ip)
     return {
         "token": resultado["token"],
         "expiresAt": resultado["expires_at"],
@@ -415,13 +447,16 @@ def ocr_confusions(authorization: Optional[str] = Header(None),
 # Stream en vivo (SSE)
 # ---------------------------------------------------------------------------
 
-def respuesta_sse() -> StreamingResponse:
+def respuesta_sse(suscriptores: Optional[list] = None) -> StreamingResponse:
     """Prompt 8 punto 5: extraído para que rgm_web.py también pueda
     ofrecer un stream SSE (para la página Consulta/ficha, detrás de
     sesión de Admin) sin duplicar el mecanismo de suscripción -- mismo
-    `_suscriptores_sse`/broadcast() de siempre, un consumidor más."""
+    broadcast() de siempre, un consumidor más. `suscriptores`: a qué
+    lista se suma (por defecto la completa, _suscriptores_sse; /app/stream
+    usa _suscriptores_app, que solo recibe EVENTOS_APP)."""
+    lista = _suscriptores_sse if suscriptores is None else suscriptores
     cola: asyncio.Queue = asyncio.Queue(maxsize=200)
-    _suscriptores_sse.append(cola)
+    lista.append(cola)
 
     async def generador():
         yield 'event: connected\ndata: {"ok": true}\n\n'
@@ -432,8 +467,8 @@ def respuesta_sse() -> StreamingResponse:
         except asyncio.CancelledError:
             pass
         finally:
-            if cola in _suscriptores_sse:
-                _suscriptores_sse.remove(cola)
+            if cola in lista:
+                lista.remove(cola)
 
     return StreamingResponse(
         generador(),
@@ -444,7 +479,7 @@ def respuesta_sse() -> StreamingResponse:
 
 @router.get("/app/stream")
 async def app_stream():
-    return respuesta_sse()
+    return respuesta_sse(_suscriptores_app)
 
 
 # ---------------------------------------------------------------------------

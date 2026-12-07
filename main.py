@@ -31,11 +31,29 @@ import nexcam_web
 import puente
 import rgm_cola
 import rgm_web
+import seguridad
 import usuarios
 import vehiculos
 from templates import templates
 
-app = FastAPI(title="Master_Placas - Dashboard Admin")
+# Prompt 11 punto 2: en "publico" (por defecto, ver seguridad.entorno) no
+# hay /docs, /redoc ni /openapi.json -- son un mapa completo de la API.
+_PUBLICO = seguridad.es_publico()
+app = FastAPI(
+    title="Master_Placas - Dashboard Admin",
+    docs_url=None if _PUBLICO else "/docs",
+    redoc_url=None if _PUBLICO else "/redoc",
+    openapi_url=None if _PUBLICO else "/openapi.json",
+)
+
+# Orden: Starlette pone por FUERA el último que se agrega. Primero (por
+# fuera) ProxyHeadersMiddleware: solo si la conexión viene de 127.0.0.1
+# (cloudflared en esta PC) toma la IP real y el "https" de X-Forwarded-*;
+# después MiddlewareSeguridad ya ve el origen y el esquema reales.
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
+
+app.add_middleware(seguridad.MiddlewareSeguridad)
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="127.0.0.1")
 
 # Sirve static/ (hoy solo static/css/app.css) en /static, para que los
 # estilos se carguen desde el propio servidor y no de un CDN externo.
@@ -121,6 +139,13 @@ async def _aplanar_error_nexcam(request: Request, exc: HTTPException):
     if (ruta.startswith("/api/") or ruta.startswith("/app/")) and isinstance(exc.detail, dict):
         return JSONResponse(status_code=exc.status_code, content=exc.detail, headers=exc.headers)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
+
+
+@app.get("/api/health")
+def salud():
+    """Pública a propósito: sirve para comprobar desde fuera que el túnel
+    llega a NEXORA. No devuelve ningún dato."""
+    return {"ok": True}
 
 
 @app.get("/dashboard")
@@ -215,4 +240,12 @@ if __name__ == "__main__":
     print("Acceso desde la red local:")
     print(f"  http://{ip_local}:8000")
     print()
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    if seguridad.url_publica():
+        print("Acceso desde internet (túnel de Cloudflare):")
+        print(f"  {seguridad.url_publica()}")
+        print()
+    print(f"Modo: {seguridad.entorno()}")
+    print()
+    # proxy_headers/forwarded_allow_ips: igual que ProxyHeadersMiddleware de
+    # arriba -- solo cloudflared (127.0.0.1) puede decir la IP real y "https".
+    uvicorn.run(app, host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="127.0.0.1")
