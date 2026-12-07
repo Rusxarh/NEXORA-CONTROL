@@ -61,11 +61,22 @@
               {% if d.cam_perfil or d.cam_resolucion or d.cam_modelo %}
               {% set nombres_perfil = {'normal': '⭐ Normal', 'detalle': '🔍 Más detalle', 'rapida': '⚡ Más rápida', 'respaldo': '⚠️ Respaldo'} %}
               <p class="text-zinc-200">{{ d.cam_modelo or '—' }}</p>
-              <p class="text-zinc-400">{{ nombres_perfil.get(d.cam_perfil, '—') }} · {{ d.cam_resolucion or '—' }}</p>
+              {% macro coma(v) %}{{ ('%.1f' % v).replace('.', ',') if v is not none else '—' }}{% endmacro %}
+              <p class="text-zinc-400">{{ nombres_perfil.get(d.cam_perfil, '—') }} · {{ d.cam_resolucion or '—' }}{% if d.cam_escala and d.cam_escala < 1 %} · franja al {{ '%.0f' % (d.cam_escala * 100) }} %{% endif %}</p>
               <p class="text-zinc-500">
-                {{ ('%.1f' % d.cam_lecturas_s).replace('.', ',') if d.cam_lecturas_s is not none else '—' }} lecturas/s
+                {{ coma(d.cam_lecturas_s) }} lecturas/s
                 · {{ ('%.0f' % d.cam_ms_cuadro) if d.cam_ms_cuadro is not none else '—' }} ms por cuadro
               </p>
+              {% if d.cam_lecturas_medidas is not none or d.cam_lecturas_pedidas is not none %}
+              <p class="text-zinc-500" title="Calibración: lo que el teléfono midió y lo que se le pide (con 15 % de margen)">
+                Calibración: medido {{ coma(d.cam_lecturas_medidas) }} · pedido {{ coma(d.cam_lecturas_pedidas) }} lecturas/s
+              </p>
+              {% endif %}
+              {% if d.cam_ms_ocr is not none or d.cam_ms_conversion is not none %}
+              <p class="text-zinc-600" title="Milisegundos por cuadro (mediana): conversión, giro/recorte, detector y ML Kit">
+                ms: conversión {{ coma(d.cam_ms_conversion) }} · giro {{ coma(d.cam_ms_giro) }} · detector {{ coma(d.cam_ms_detector) }} · ML Kit {{ coma(d.cam_ms_ocr) }}
+              </p>
+              {% endif %}
               {% else %}
               <span class="text-zinc-600">Sin datos (app anterior a 0.6.2)</span>
               {% endif %}

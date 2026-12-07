@@ -204,6 +204,17 @@ COLUMNAS_CAMARA = {
     "cam_ms_cuadro": "REAL",
     "cam_actualizado": "TEXT",
 }
+# App 0.6.3: desglose de ms por cuadro (medianas) y lecturas/s medidas y pedidas
+# por la calibración, para comparar teléfonos.
+COLUMNAS_CAMARA_063 = {
+    "cam_ms_conversion": "REAL",
+    "cam_ms_giro": "REAL",
+    "cam_ms_detector": "REAL",
+    "cam_ms_ocr": "REAL",
+    "cam_lecturas_medidas": "REAL",
+    "cam_lecturas_pedidas": "REAL",
+    "cam_escala": "REAL",
+}
 PERFILES_CAMARA = ("normal", "detalle", "rapida", "respaldo")
 _RE_RESOLUCION = re.compile(r"^\d{2,5}x\d{2,5}$")
 
@@ -212,13 +223,15 @@ def _migrar_columnas_camara():
     """Aditiva e idempotente; copia de la base antes, solo si falta alguna columna."""
     with db.get_connection() as conn:
         existentes = {f["name"] for f in conn.execute("PRAGMA table_info(nexcam_dispositivos)")}
-    faltan = [c for c in COLUMNAS_CAMARA if c not in existentes]
+    todas = {**COLUMNAS_CAMARA, **COLUMNAS_CAMARA_063}
+    faltan = [c for c in todas if c not in existentes]
     if not faltan:
         return
-    db.respaldar_base("antes-camara-telefonos-0.6.2")
+    version = "0.6.2" if any(c in COLUMNAS_CAMARA for c in faltan) else "0.6.3"
+    db.respaldar_base(f"antes-camara-telefonos-{version}")
     with db.get_connection() as conn:
         for columna in faltan:
-            conn.execute(f"ALTER TABLE nexcam_dispositivos ADD COLUMN {columna} {COLUMNAS_CAMARA[columna]}")
+            conn.execute(f"ALTER TABLE nexcam_dispositivos ADD COLUMN {columna} {todas[columna]}")
 
 
 def _numero(valor, maximo: float) -> Optional[float]:
@@ -244,13 +257,22 @@ def guardar_datos_camara(device_uuid: str, datos) -> bool:
     resolucion = resolucion if isinstance(resolucion, str) and _RE_RESOLUCION.match(resolucion) else None
     lecturas = _numero(datos.get("lecturas_s"), 30)
     ms = _numero(datos.get("ms_cuadro"), 10_000)
-    if all(v is None for v in (modelo, perfil, resolucion, lecturas, ms)):
+    # 0.6.3 (opcionales: la app 0.6.2 no los manda y quedan vacíos).
+    desglose = tuple(_numero(datos.get(k), 10_000) for k in ("ms_conversion", "ms_giro", "ms_detector", "ms_ocr"))
+    medidas = _numero(datos.get("lecturas_medidas"), 30)
+    pedidas = _numero(datos.get("lecturas_pedidas"), 30)
+    escala = datos.get("escala")
+    escala = float(escala) if isinstance(escala, (int, float)) and 0.5 <= escala <= 1 else None
+    if all(v is None for v in (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas)):
         return False
     with db.get_connection() as conn:
         conn.execute(
             """UPDATE nexcam_dispositivos SET cam_modelo = ?, cam_perfil = ?, cam_resolucion = ?,
-               cam_lecturas_s = ?, cam_ms_cuadro = ?, cam_actualizado = ? WHERE device_uuid = ?""",
-            (modelo, perfil, resolucion, lecturas, ms, datetime.now().strftime(FORMATO_FECHA), device_uuid),
+               cam_lecturas_s = ?, cam_ms_cuadro = ?, cam_ms_conversion = ?, cam_ms_giro = ?,
+               cam_ms_detector = ?, cam_ms_ocr = ?, cam_lecturas_medidas = ?, cam_lecturas_pedidas = ?,
+               cam_escala = ?, cam_actualizado = ? WHERE device_uuid = ?""",
+            (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas, escala,
+             datetime.now().strftime(FORMATO_FECHA), device_uuid),
         )
     return True
 
