@@ -766,6 +766,94 @@ def _migrar_snapshots_sin_fk():
         conn.close()
 
 
+def respaldar_base(sufijo: str):
+    """
+    Copia MasterPlacas.db a MasterPlacas.<sufijo>.bak (junto a la base,
+    ignorada por git por *.bak) ANTES de una migración o de un cambio de
+    datos en volumen (regla de CLAUDE.md). Usa la API de copia de SQLite
+    (Connection.backup) en vez de copiar el archivo: con WAL activo, lo
+    más reciente puede estar todavía en MasterPlacas.db-wal y una copia
+    del archivo solo lo perdería. Devuelve la ruta de la copia, o None si
+    la base no existe todavía o la copia falló (avisa, nunca revienta: la
+    migración que la pide decide si sigue).
+    """
+    if not Path(DB_PATH).exists():
+        return None
+    destino = Path(DB_PATH).with_name(f"{Path(DB_PATH).stem}.{sufijo}.bak")
+    try:
+        origen = sqlite3.connect(DB_PATH)
+        copia = sqlite3.connect(destino)
+        try:
+            origen.backup(copia)
+        finally:
+            copia.close()
+            origen.close()
+        return destino
+    except Exception as e:
+        print(f"AVISO: no se pudo copiar {Path(DB_PATH).name} a {destino.name}: {e}")
+        return None
+
+
+# Prompt 11 punto 1 (Prompt 10 punto 0c): `actualizado_en` de vehiculos se
+# pone en CADA escritura de la fila. Las funciones de este proyecto la
+# ponen explícitamente en su mismo INSERT/UPDATE; estos dos triggers son la
+# red de seguridad para cualquier escritura que no lo haga (una futura, una
+# migración vieja, un UPDATE a mano): si la sentencia no cambió
+# actualizado_en, el trigger la pone en "ahora". recursive_triggers está
+# apagado por defecto en SQLite, así que el UPDATE interno no se dispara
+# a sí mismo.
+TRIGGERS_ACTUALIZADO_EN_SQL = """
+CREATE INDEX IF NOT EXISTS idx_vehiculos_actualizado ON vehiculos (actualizado_en);
+CREATE TRIGGER IF NOT EXISTS trg_vehiculos_actualizado_alta
+AFTER INSERT ON vehiculos WHEN NEW.actualizado_en IS NULL
+BEGIN
+    UPDATE vehiculos SET actualizado_en = datetime('now', 'localtime') WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_vehiculos_actualizado_cambio
+AFTER UPDATE ON vehiculos WHEN NEW.actualizado_en IS OLD.actualizado_en
+BEGIN
+    UPDATE vehiculos SET actualizado_en = datetime('now', 'localtime') WHERE id = NEW.id;
+END;
+"""
+
+
+def _migrar_actualizado_en_vehiculos():
+    """
+    Prompt 11 punto 1 (bug de sincronización confirmado el 24/11/2026: tras
+    cargar el CSV consolidado, la app solo recibió 2.556 de 108.680 placas).
+    nexcam_db.placas_cambiadas_desde decidía "cambió desde since" con
+    fecha_ingreso/fecha_baja/logs con placa_afectada; la carga por archivo
+    pone fechas históricas y un solo log sin placa, así que esas placas
+    nunca entraban en la sincronización incremental.
+
+    Agrega vehiculos.actualizado_en (TEXT, migración aditiva) con índice y
+    los triggers de TRIGGERS_ACTUALIZADO_EN_SQL. Al agregarla, la pone en
+    "ahora" en TODAS las filas: así cada teléfono recibe la base completa
+    en su próxima sincronización incremental, sin tener que borrar nada en
+    la app. Copia la base antes (respaldar_base). Idempotente: si la
+    columna ya existe, solo se asegura de que índice y triggers existan.
+    """
+    with get_connection() as conn:
+        columnas = {fila["name"] for fila in conn.execute("PRAGMA table_info(vehiculos)")}
+        if "actualizado_en" in columnas:
+            conn.executescript(TRIGGERS_ACTUALIZADO_EN_SQL)
+            return
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+
+    if hay_filas:
+        respaldar_base("antes-actualizado-en-prompt11")
+
+    with get_connection() as conn:
+        conn.execute("ALTER TABLE vehiculos ADD COLUMN actualizado_en TEXT")
+        total = conn.execute(
+            "UPDATE vehiculos SET actualizado_en = datetime('now', 'localtime')"
+        ).rowcount
+        conn.executescript(TRIGGERS_ACTUALIZADO_EN_SQL)
+    if hay_filas:
+        print(f"Migración Prompt 11: actualizado_en agregada y puesta en 'ahora' en {total} placa(s) "
+              "(cada teléfono recibirá la base completa en su próxima sincronización).")
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -794,6 +882,7 @@ def inicializar_db():
         _migrar_columnas_vehiculo_rgm(conn)
         _migrar_columnas_vehiculo_consolidado(conn)
         _migrar_prioridad_rgm_cola(conn)
+    _migrar_actualizado_en_vehiculos()
     _migrar_backfill_rgm_a_vehiculos()
     print(f"Base de datos inicializada en: {DB_PATH}")
 
@@ -967,8 +1056,8 @@ def insertar_placa(
             raise PlacaDuplicadaError(f"La placa {placa} ya existe en el sistema.")
 
         cur = conn.execute(
-            """INSERT INTO vehiculos (placa, tipo_vehiculo, observaciones)
-               VALUES (?, ?, ?)""",
+            """INSERT INTO vehiculos (placa, tipo_vehiculo, observaciones, actualizado_en)
+               VALUES (?, ?, ?, datetime('now', 'localtime'))""",
             (placa, tipo_vehiculo, observaciones),
         )
         vehiculo_id = cur.lastrowid
@@ -1030,10 +1119,13 @@ def aplicar_carga_masiva(items: list, usuario_id: int, registrar_auditoria_indiv
             if existente is None:
                 campos_extra = {campo: item[campo] for campo in CAMPOS_VEHICULO_CARGA_MASIVA if item.get(campo)}
                 fecha_ingreso = item.get("fecha_ingreso_original") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                # actualizado_en = ahora aunque fecha_ingreso sea histórica:
+                # es lo que hace que la app reciba la placa (Prompt 11 punto 1).
                 columnas = ["placa", "tipo_vehiculo", "observaciones", "fecha_ingreso", *campos_extra.keys()]
                 valores = [placa, tipo_vehiculo, item.get("observaciones"), fecha_ingreso, *campos_extra.values()]
                 conn.execute(
-                    f"INSERT INTO vehiculos ({', '.join(columnas)}) VALUES ({', '.join('?' for _ in columnas)})",
+                    f"INSERT INTO vehiculos ({', '.join(columnas)}, actualizado_en) "
+                    f"VALUES ({', '.join('?' for _ in columnas)}, datetime('now', 'localtime'))",
                     valores,
                 )
                 if registrar_auditoria_individual:
@@ -1048,7 +1140,8 @@ def aplicar_carga_masiva(items: list, usuario_id: int, registrar_auditoria_indiv
                 campos_extra = {campo: item[campo] for campo in campos_actualizables_en_existente if item.get(campo)}
                 if campos_extra:
                     asignaciones = ", ".join(f"{c} = ?" for c in campos_extra)
-                    conn.execute(f"UPDATE vehiculos SET {asignaciones} WHERE placa = ?",
+                    conn.execute(f"UPDATE vehiculos SET {asignaciones}, actualizado_en = datetime('now', 'localtime') "
+                                 "WHERE placa = ?",
                                  (*campos_extra.values(), placa))
                     resumen["actualizadas"].append(placa)
                 else:
@@ -1249,7 +1342,8 @@ def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None
         if actual["estado"] == "baja":
             raise ValorInvalidoError(f"La placa {placa} ya está dada de baja")
 
-        campos = ["estado = 'baja'", "fecha_baja = datetime('now', 'localtime')"]
+        campos = ["estado = 'baja'", "fecha_baja = datetime('now', 'localtime')",
+                  "actualizado_en = datetime('now', 'localtime')"]
         params = []
         if observaciones is not None:
             campos.append("observaciones = ?")

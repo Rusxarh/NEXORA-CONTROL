@@ -278,8 +278,9 @@ def _actualizar_vehiculo_desde_rgm(placa: str, vehiculo_rgm: dict, usuario_id: i
     modelo/tipo_servicio/numero_serie/chasis/motor con lo que traiga el
     RGM. Si el RGM no trae un campo, se conserva el que había. El color
     nunca se toca (el RGM no lo trae). Cada columna que de verdad cambió
-    queda en logs_auditoria (placa_afectada=placa, para que el ?since=
-    de /api/plates la recoja -- ver nexcam_db.placas_cambiadas_desde) y
+    queda en logs_auditoria (placa_afectada=placa) y el UPDATE pone
+    actualizado_en, para que el ?since= de /api/plates la recoja (ver
+    nexcam_db.placas_cambiadas_desde, Prompt 11 punto 1) y
     se devuelve en `cambios` para que la ficha/Telegram puedan mostrar
     "antes -> ahora". rgm_actualizado_en se actualiza siempre que hubo
     al menos un cambio, para "según RGM del <fecha>" en la ficha.
@@ -301,7 +302,8 @@ def _actualizar_vehiculo_desde_rgm(placa: str, vehiculo_rgm: dict, usuario_id: i
     with db.get_connection() as conn:
         asignaciones = ", ".join(f"{columna} = ?" for columna in cambios)
         conn.execute(
-            f"UPDATE vehiculos SET {asignaciones}, rgm_actualizado_en = datetime('now', 'localtime') WHERE placa = ?",
+            f"UPDATE vehiculos SET {asignaciones}, rgm_actualizado_en = datetime('now', 'localtime'), "
+            "actualizado_en = datetime('now', 'localtime') WHERE placa = ?",
             (*[c["despues"] for c in cambios.values()], placa),
         )
 

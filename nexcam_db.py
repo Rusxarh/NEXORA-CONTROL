@@ -9,19 +9,16 @@ migraciones aditivas sobre MasterPlacas.db, nunca sobre `usuarios`/
 se modifica): C:\\...\\NEXORA\\NEXCAM\\mock-api\\server.js + datos.js.
 
 Decisiones de diseño registradas aquí (no silenciosas):
-- `vehiculos` no tiene una columna "actualizado_en" genérica. En vez de
-  agregar una y tocar los puntos de escritura existentes de vehiculos.py
-  (fuera del alcance autorizado de esta fase), el "cambió desde `since`"
-  se deriva de columnas/datos que YA existen: fecha_ingreso, fecha_baja y
-  el último `logs_auditoria.fecha_hora` de esa placa. Toda futura escritura
-  sobre una placa (incluida la que complete marca/línea/color/modelo desde
-  la lista del día, FASE 2) debe seguir dejando su propio log de auditoría
-  -- igual que ya hace insertar_placa/cambiar_estado_a_baja -- para que
-  este cálculo siga siendo correcto sin cambios aquí.
+- Prompt 11 punto 1: el "cambió desde `since`" sale de
+  `vehiculos.actualizado_en` (con índice), que se pone en CADA escritura
+  de la fila (ver database._migrar_actualizado_en_vehiculos y sus
+  triggers). Antes se derivaba de fecha_ingreso/fecha_baja/logs con
+  placa_afectada, y la carga por archivo (fechas históricas, un solo log
+  sin placa) dejaba fuera de la sincronización a casi toda la base.
 - El Grado Operativo de un Operador también puede hacer que una placa
   entre o salga de su vista SOLO por el paso del calendario, sin que la
   fila cambie en absoluto (camara.calcular_grado_placa es función del
-  tiempo). `placas_para_app` lo resuelve detectando cuándo el umbral de
+  tiempo). `placas_cambiadas_desde` lo resuelve detectando cuándo el umbral de
   15/30 días de una placa activa cae dentro de (since, ahora].
 """
 
@@ -444,41 +441,61 @@ def _ms_de_texto_fecha(valor: Optional[str]) -> Optional[int]:
     return int(datetime.strptime(str(valor)[:19], FORMATO_FECHA).timestamp() * 1000)
 
 
+# Prompt 11 punto 1: solo las columnas que la app usa (antes SELECT *: con
+# 108.700 placas traía también deudor/direcciones/etc. para descartarlas) y
+# `updated_at` calculado en SQL desde actualizado_en (antes un strptime en
+# Python por fila). 'utc' convierte la hora local guardada a epoch, igual
+# que datetime.timestamp() sobre una fecha local.
+_COLUMNAS_APP = """placa, observaciones, estado, fecha_ingreso, marca, linea, color, modelo, tipo_servicio,
+    CAST(strftime('%s', COALESCE(actualizado_en, fecha_baja, fecha_ingreso), 'utc') AS INTEGER) * 1000 AS updated_ms"""
+_FROM_APP = f"FROM vehiculos WHERE tipo_vehiculo = 'carro' AND placa GLOB '{GLOB_PLACA_NEXCAM}'"
+
+# Grado Operativo -> días mínimos de antigüedad de la placa (mismos cortes
+# que camara.calcular_grado_placa: 0-14 -> 1, 15-29 -> 2, 30+ -> 3).
+_DIAS_MINIMOS_POR_GRADO = {1: 0, 2: 15, 3: 30}
+
+
 def _vehiculo_para_app(row) -> dict:
-    """
-    `updated_at` es una APROXIMACIÓN (ver docstring del módulo): el máximo
-    entre fecha_ingreso y fecha_baja. No reacciona a una edición posterior
-    de marca/línea/color/modelo que no reactive/reingrese la placa -- esa
-    cobertura queda pendiente para cuando la FASE 2 conecte la carga masiva
-    con un log de auditoría propio (el filtro `changedSince` de este mismo
-    módulo ya sí lo detecta vía logs_auditoria; solo este campo informativo
-    no, por fidelidad al contrato JSON que lo exige).
-    """
-    actualizado = max(
-        (t for t in (_ms_de_texto_fecha(row["fecha_ingreso"]), _ms_de_texto_fecha(row["fecha_baja"])) if t),
-        default=None,
-    )
+    """Lista blanca de campos que salen hacia la app (nunca banco/deudor/
+    documento/direcciones/acreedor/radicado/procesos). `updated_at` es
+    vehiculos.actualizado_en en ms (Prompt 11 punto 1)."""
     return {
         "placa": row["placa"],
         "motivo": row["observaciones"] or "",
         "activo": row["estado"] == "activo",
-        "updated_at": actualizado,
-        "marca": row["marca"] if "marca" in row.keys() else None,
-        "linea": row["linea"] if "linea" in row.keys() else None,
-        "color": row["color"] if "color" in row.keys() else None,
-        "modelo": row["modelo"] if "modelo" in row.keys() else None,
+        "updated_at": row["updated_ms"],
+        "marca": row["marca"],
+        "linea": row["linea"],
+        "color": row["color"],
+        "modelo": row["modelo"],
         # Prompt 2b: la app YA lee tipo_servicio (app/src/services/db.js:
-        # `p.tipo_servicio || p.servicio`) pero NEXORA nunca se lo mandaba
-        # -- el RGM sí lo completa (rgm_cola._actualizar_vehiculo_desde_rgm).
-        "tipo_servicio": row["tipo_servicio"] if "tipo_servicio" in row.keys() else None,
+        # `p.tipo_servicio || p.servicio`) -- el RGM lo completa
+        # (rgm_cola._actualizar_vehiculo_desde_rgm).
+        "tipo_servicio": row["tipo_servicio"],
     }
 
 
-def _placas_candidatas(conn, solo_activas: bool):
-    query = f"SELECT * FROM vehiculos WHERE tipo_vehiculo = 'carro' AND placa GLOB '{GLOB_PLACA_NEXCAM}'"
-    if solo_activas:
-        query += " AND estado = 'activo'"
-    return conn.execute(query).fetchall()
+def _dias_minimos_para(usuario: Optional[dict]) -> Optional[int]:
+    """Días mínimos de antigüedad que el usuario puede ver: 0 = todas
+    (Admin o Grado 1), None = ninguna (Operador sin grado válido -- igual
+    que camara.operador_puede_trabajar_placa, que devuelve False)."""
+    if usuario is None or usuario["rol"] == "Admin":
+        return 0
+    grado = camara.GRADO_A_NUMERO.get(usuario.get("grado_operativo"))
+    return _DIAS_MINIMOS_POR_GRADO.get(grado) if grado else None
+
+
+def _filtro_grado_sql(dias_minimos: Optional[int], hoy: Optional[datetime] = None) -> tuple:
+    """(condición SQL, parámetros) equivalente a _visible_para sobre
+    fecha_ingreso, para filtrar en SQL y no en Python fila por fila.
+    Antigüedad en días de CALENDARIO (como calcular_grado_placa):
+    (hoy - fecha(ingreso)).days >= N  <=>  fecha_ingreso < (hoy - N + 1)."""
+    if dias_minimos is None:
+        return "0 = 1", []
+    if dias_minimos == 0:
+        return "1 = 1", []
+    limite = ((hoy or datetime.now()).date() - timedelta(days=dias_minimos - 1)).isoformat()
+    return "fecha_ingreso < ?", [limite]
 
 
 def _visible_para(usuario: Optional[dict], fecha_ingreso) -> bool:
@@ -487,64 +504,63 @@ def _visible_para(usuario: Optional[dict], fecha_ingreso) -> bool:
     return camara.operador_puede_trabajar_placa(usuario.get("grado_operativo"), fecha_ingreso)
 
 
-def placas_activas_para_app(usuario: Optional[dict]) -> list:
+def _paginar(sql: str, params: list, limite: Optional[int], despues_de: Optional[str]) -> tuple:
+    """Páginas opcionales por cursor (placa): solo si `limite` viene. Sin
+    `limite` devuelve todo, como siempre (la app 0.6.0 no pide páginas)."""
+    if not limite:
+        return sql, params
+    if despues_de:
+        sql += " AND placa > ?"
+        params = [*params, normalizar_placa(despues_de)]
+    return sql + " ORDER BY placa LIMIT ?", [*params, int(limite)]
+
+
+def placas_activas_para_app(usuario: Optional[dict], limite: Optional[int] = None,
+                            despues_de: Optional[str] = None) -> list:
     """Primera sincronización (`since` ausente/0): solo activas, filtradas por grado."""
+    grado_sql, grado_params = _filtro_grado_sql(_dias_minimos_para(usuario))
+    sql, params = _paginar(
+        f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND estado = 'activo' AND {grado_sql}",
+        grado_params, limite, despues_de,
+    )
     with db.get_connection() as conn:
-        filas = _placas_candidatas(conn, solo_activas=True)
-    return [_vehiculo_para_app(f) for f in filas if _visible_para(usuario, f["fecha_ingreso"])]
+        return [_vehiculo_para_app(f) for f in conn.execute(sql, params)]
 
 
-def _umbral_cruzado_en_ventana(fecha_ingreso_str: str, desde: datetime, hasta: datetime) -> bool:
-    """True si el Grado (1->2 a los 15 días, 2->3 a los 30) de esta placa
-    cambió en algún instante dentro de (desde, hasta]."""
-    ingreso = datetime.strptime(fecha_ingreso_str[:19], FORMATO_FECHA)
-    for dias in (15, 30):
-        umbral = ingreso + timedelta(days=dias)
-        if desde < umbral <= hasta:
-            return True
-    return False
-
-
-def placas_cambiadas_desde(since_ms: int, usuario: Optional[dict]) -> list:
+def placas_cambiadas_desde(since_ms: int, usuario: Optional[dict], limite: Optional[int] = None,
+                           despues_de: Optional[str] = None) -> list:
     """
-    Sincronización incremental: placas (activas o recién dadas de baja) cuya
-    fila cambió desde `since_ms`, MÁS las que entraron o salieron del filtro
-    de Grado Operativo del Operador solo por el paso del calendario (ver
-    docstring del módulo). Admin: sin filtro de grado.
+    Sincronización incremental: placas cuya fila cambió desde `since_ms`
+    (actualizado_en >= since, con índice; `>=` y no `>` porque la columna
+    guarda segundos: repetir una placa del mismo segundo es inofensivo
+    -- la app hace upsert -- y perderla no), MÁS las activas que entraron
+    al filtro de Grado Operativo del Operador solo por el paso del
+    calendario (su umbral de 15/30 días cayó dentro de (since, ahora]).
+    Las dadas de baja salen siempre (activo=false) para que el teléfono
+    deje de alertarlas. Admin: sin filtro de grado.
     """
     desde_dt = datetime.fromtimestamp(since_ms / 1000)
     ahora_dt = datetime.now()
-    desde_str = desde_dt.strftime(FORMATO_FECHA)
+    dias_minimos = _dias_minimos_para(usuario)
+    grado_sql, grado_params = _filtro_grado_sql(dias_minimos, ahora_dt)
 
+    condiciones = [f"(actualizado_en >= ? AND (estado != 'activo' OR {grado_sql}))"]
+    params = [desde_dt.strftime(FORMATO_FECHA), *grado_params]
+    if dias_minimos:
+        # Umbral = medianoche de (fecha de ingreso + N días). Cae en
+        # (desde, ahora]  <=>  fecha de ingreso en (desde - N, ahora - N]
+        # contando días de calendario.
+        primer_dia = ((desde_dt - timedelta(days=dias_minimos)).date() + timedelta(days=1)).isoformat()
+        dia_tope = ((ahora_dt - timedelta(days=dias_minimos)).date() + timedelta(days=1)).isoformat()
+        condiciones.append("(estado = 'activo' AND fecha_ingreso >= ? AND fecha_ingreso < ?)")
+        params += [primer_dia, dia_tope]
+
+    sql, params = _paginar(
+        f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND ({' OR '.join(condiciones)})",
+        params, limite, despues_de,
+    )
     with db.get_connection() as conn:
-        filas_cambiadas = conn.execute(
-            f"""SELECT * FROM vehiculos
-                WHERE tipo_vehiculo = 'carro' AND placa GLOB '{GLOB_PLACA_NEXCAM}'
-                AND (
-                    fecha_ingreso > ? OR fecha_baja > ? OR EXISTS (
-                        SELECT 1 FROM logs_auditoria l
-                        WHERE l.placa_afectada = vehiculos.placa AND l.fecha_hora > ?
-                    )
-                )""",
-            (desde_str, desde_str, desde_str),
-        ).fetchall()
-        # Para el cruce de umbral de grado hace falta revisar TODAS las activas,
-        # no solo las que ya cambiaron.
-        filas_activas = _placas_candidatas(conn, solo_activas=True) if usuario and usuario["rol"] != "Admin" else []
-
-    resultado = {f["placa"]: f for f in filas_cambiadas}
-
-    if usuario and usuario["rol"] != "Admin":
-        for f in filas_activas:
-            if f["placa"] in resultado:
-                continue
-            if _umbral_cruzado_en_ventana(f["fecha_ingreso"], desde_dt, ahora_dt):
-                resultado[f["placa"]] = f
-
-    return [
-        _vehiculo_para_app(f) for f in resultado.values()
-        if _visible_para(usuario, f["fecha_ingreso"]) or f["estado"] != "activo"
-    ]
+        return [_vehiculo_para_app(f) for f in conn.execute(sql, params)]
 
 
 # ---------------------------------------------------------------------------

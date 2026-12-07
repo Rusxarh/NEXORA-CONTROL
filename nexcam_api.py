@@ -15,13 +15,14 @@ requerir_autenticacion lo bloquee en la web (Etapa 4.6).
 """
 
 import asyncio
+import gzip
 import json
 import queue
 import threading
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 import camara
 import database as db
@@ -235,16 +236,54 @@ def auth_logout(authorization: Optional[str] = Header(None),
 # Placas (lectura para la app)
 # ---------------------------------------------------------------------------
 
+MAX_PLACAS_POR_PAGINA = 20_000
+
+
+def _json_comprimido(request: Request, cuerpo: dict) -> Response:
+    """
+    Prompt 11 punto 1: /api/plates completa son ~17,8 MB de JSON con
+    108.700 placas (0,7 MB en gzip). La app NO necesita cambios: Android
+    (OkHttp, debajo del fetch de React Native) ya manda
+    "Accept-Encoding: gzip" y descomprime solo. Se comprime aquí, en esta
+    ruta, y no con un middleware global, para no tocar SSE (/app/stream,
+    /rgm/stream) ni el resto de la web. Nivel 5: casi el mismo tamaño que
+    9 y bastante más rápido con respuestas grandes.
+    """
+    datos = json.dumps(cuerpo, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(datos) > 1024 and "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        return Response(gzip.compress(datos, 5), media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(datos, media_type="application/json", headers={"Vary": "Accept-Encoding"})
+
+
 @router.get("/api/plates")
-def api_plates(since: int = 0, authorization: Optional[str] = Header(None),
-                x_device_uuid: Optional[str] = Header(None, alias="X-Device-UUID")):
+def api_plates(request: Request, since: int = 0, limit: int = 0, after: str = "",
+               authorization: Optional[str] = Header(None),
+               x_device_uuid: Optional[str] = Header(None, alias="X-Device-UUID")):
+    """
+    Contrato de siempre ({plates, serverTime, full}) más páginas OPCIONALES
+    (Prompt 11 punto 1): con ?limit=N (máx. MAX_PLACAS_POR_PAGINA) devuelve
+    N placas ordenadas por placa y "next" (la última placa, para pedir la
+    siguiente con ?after=, o null si ya no hay más). Sin ?limit todo sigue
+    igual que antes (la app 0.6.0 no pide páginas). Al paginar, el
+    teléfono debe guardar como `since` el serverTime de la PRIMERA página.
+
+    serverTime se toma ANTES de consultar: una placa que cambie mientras se
+    arma la respuesta queda con actualizado_en >= serverTime y entra en la
+    siguiente sincronización (antes se tomaba después y podía perderse).
+    """
     sesion = _autenticar(authorization, x_device_uuid)
     usuario = db.obtener_usuario_por_id(sesion["usuario_id"])
+    server_time = _ahora_ms()
+    limite = min(max(limit, 0), MAX_PLACAS_POR_PAGINA) or None
     if since:
-        plates = nexcam_db.placas_cambiadas_desde(since, usuario)
+        plates = nexcam_db.placas_cambiadas_desde(since, usuario, limite, after or None)
     else:
-        plates = nexcam_db.placas_activas_para_app(usuario)
-    return {"plates": plates, "serverTime": _ahora_ms(), "full": not since}
+        plates = nexcam_db.placas_activas_para_app(usuario, limite, after or None)
+    cuerpo = {"plates": plates, "serverTime": server_time, "full": not since}
+    if limite:
+        cuerpo["next"] = plates[-1]["placa"] if len(plates) == limite else None
+    return _json_comprimido(request, cuerpo)
 
 
 def _ahora_ms() -> int:
