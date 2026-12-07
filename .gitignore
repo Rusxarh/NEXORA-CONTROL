@@ -10,6 +10,11 @@
 # (ej. MasterPlacas.antes-backfill-rgm-prompt6.bak) y SI se versionarian
 # sin esta regla aparte.
 *.bak
+# Archivos temporales de SQLite en modo WAL (de la base real y de sus copias).
+*.db-wal
+*.db-shm
+*.bak-wal
+*.bak-shm
 
 # Bytecode Python compilado (regenerable, no es codigo fuente)
 __pycache__/

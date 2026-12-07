@@ -93,12 +93,20 @@ def index(
     usuario_actual: dict = Depends(usuarios.requerir_autenticacion),
     filtro: str = "todos",
     q: str = "",
+    pagina: int = 1,
     mensaje: Optional[str] = None,
     tipo: str = "info",
 ):
     # "todos" no es un estado real de la tabla: solo activo/baja filtran en SQL.
     estado_filtro = filtro if filtro in db.ESTADOS_VEHICULO else None
-    vehiculos = db.buscar_vehiculos(query=q.strip() or None, estado=estado_filtro)
+    busqueda = q.strip() or None
+    # Prompt 11 punto 3: de a 100 por página, con el total contado aparte en SQL.
+    por_pagina = db.VEHICULOS_POR_PAGINA
+    total = db.contar_vehiculos(query=busqueda, estado=estado_filtro)
+    total_paginas = max((total + por_pagina - 1) // por_pagina, 1)
+    pagina = min(max(pagina, 1), total_paginas)
+    vehiculos = db.buscar_vehiculos(query=busqueda, estado=estado_filtro,
+                                    limite=por_pagina, desplazamiento=(pagina - 1) * por_pagina)
 
     return templates.TemplateResponse(
         request,
@@ -106,6 +114,11 @@ def index(
         {
             "request": request,
             "vehiculos": vehiculos,
+            "total_vehiculos": total,
+            "pagina": pagina,
+            "total_paginas": total_paginas,
+            "desde_fila": (pagina - 1) * por_pagina + 1 if total else 0,
+            "hasta_fila": (pagina - 1) * por_pagina + len(vehiculos),
             "filtro": filtro,
             "q": q,
             "tipos_vehiculo": db.TIPOS_VEHICULO,

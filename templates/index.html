@@ -137,6 +137,30 @@
         </tbody>
       </table>
     </div>
+
+    {# Prompt 11 punto 3: de a 100 por página (antes se pintaban las 108.700 de una). #}
+    {% set extra = ('&filtro=' ~ filtro) ~ (('&q=' ~ (q | urlencode)) if q else '') %}
+    <div class="flex flex-wrap items-center justify-between gap-3 mt-4 text-xs text-zinc-400" id="paginacionVehiculos">
+      <span>
+        {% if total_vehiculos %}
+        Mostrando {{ "{:,}".format(desde_fila).replace(",", ".") }}–{{ "{:,}".format(hasta_fila).replace(",", ".") }}
+        de {{ "{:,}".format(total_vehiculos).replace(",", ".") }}
+        {% else %}0 vehículos{% endif %}
+      </span>
+      {% if total_paginas > 1 %}
+      <div class="flex items-center gap-1">
+        {% if pagina > 1 %}
+        <a href="/?pagina=1{{ extra }}" class="btn-secondary btn-sm" title="Primera página">«</a>
+        <a href="/?pagina={{ pagina - 1 }}{{ extra }}" class="btn-secondary btn-sm">‹ Anterior</a>
+        {% endif %}
+        <span class="px-2">Página {{ "{:,}".format(pagina).replace(",", ".") }} de {{ "{:,}".format(total_paginas).replace(",", ".") }}</span>
+        {% if pagina < total_paginas %}
+        <a href="/?pagina={{ pagina + 1 }}{{ extra }}" class="btn-secondary btn-sm">Siguiente ›</a>
+        <a href="/?pagina={{ total_paginas }}{{ extra }}" class="btn-secondary btn-sm" title="Última página">»</a>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
   </section>
 </div>
 
@@ -199,11 +223,15 @@
       var valor = input.value.trim();
       clearTimeout(temporizador);
 
+      var paginacion = document.getElementById("paginacionVehiculos");
       if (!valor) {
         coincidenciasActuales = null;
         tbody.innerHTML = htmlOriginal;
+        if (paginacion) paginacion.style.display = "";
         return;
       }
+      // Mientras se busca en vivo (máx. 50 coincidencias), la paginación no aplica.
+      if (paginacion) paginacion.style.display = "none";
 
       temporizador = setTimeout(function () {
         if (controlador) controlador.abort();

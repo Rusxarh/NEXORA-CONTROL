@@ -52,6 +52,9 @@ app = FastAPI(
 # después MiddlewareSeguridad ya ve el origen y el esquema reales.
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
 
+import tiempos  # noqa: E402
+
+app.add_middleware(tiempos.MiddlewareTiempos)  # Prompt 11 punto 3: log TIEMPO_PAGINA
 app.add_middleware(seguridad.MiddlewareSeguridad)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="127.0.0.1")
 

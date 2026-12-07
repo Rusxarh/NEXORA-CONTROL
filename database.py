@@ -854,6 +854,45 @@ def _migrar_actualizado_en_vehiculos():
               "(cada teléfono recibirá la base completa en su próxima sincronización).")
 
 
+# Prompt 11 punto 3 (Prompt 10 punto 0d): índices para que ninguna página ni
+# la sincronización de la app recorran las 108.700 placas. (actualizado_en
+# ya tiene el suyo, ver TRIGGERS_ACTUALIZADO_EN_SQL.)
+INDICES_VELOCIDAD = {
+    "idx_vehiculos_fecha_ingreso": "vehiculos (fecha_ingreso)",
+    "idx_vehiculos_estado_fecha": "vehiculos (estado, fecha_ingreso)",
+    "idx_logs_placa_fecha": "logs_auditoria (placa_afectada, fecha_hora)",
+    "idx_snapshots_placa_fuente_fecha": "snapshots_placa (placa, fuente, creado_en)",
+}
+
+
+def _migrar_indices_velocidad():
+    """Crea los índices que falten (aditivo: no cambia ninguna fila). Copia
+    la base antes, solo la vez que de verdad hay algo que crear."""
+    with get_connection() as conn:
+        existentes = {f["name"] for f in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        faltan = {n: d for n, d in INDICES_VELOCIDAD.items() if n not in existentes}
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not faltan:
+        return
+    if hay_filas:
+        respaldar_base("antes-indices-prompt11")
+    with get_connection() as conn:
+        for nombre, definicion in faltan.items():
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {nombre} ON {definicion}")
+        conn.execute("ANALYZE")
+
+
+def optimizar_db():
+    """PRAGMA optimize al arrancar (recomendación oficial de SQLite):
+    actualiza las estadísticas que lo necesiten para que use los índices.
+    Nunca impide el arranque."""
+    try:
+        with get_connection() as conn:
+            conn.execute("PRAGMA optimize")
+    except Exception as e:
+        print(f"AVISO: PRAGMA optimize falló: {e}")
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -883,7 +922,9 @@ def inicializar_db():
         _migrar_columnas_vehiculo_consolidado(conn)
         _migrar_prioridad_rgm_cola(conn)
     _migrar_actualizado_en_vehiculos()
+    _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
+    optimizar_db()
     print(f"Base de datos inicializada en: {DB_PATH}")
 
 
@@ -1150,14 +1191,6 @@ def aplicar_carga_masiva(items: list, usuario_id: int, registrar_auditoria_indiv
     return resumen
 
 
-def listar_placas_activas():
-    with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM vehiculos WHERE estado = 'activo' ORDER BY fecha_ingreso DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-
 def buscar_placa(placa: str):
     placa = placa.strip().upper()
     with get_connection() as conn:
@@ -1214,32 +1247,48 @@ def listar_logs_de_placa(placa: str):
         return [dict(f) for f in filas]
 
 
-def buscar_vehiculos(query: str = None, estado: str = None):
-    """
-    Lista vehículos combinando búsqueda por placa (insensible a
-    mayúsculas/minúsculas, coincidencia parcial) y filtro por estado.
-    Sin argumentos, equivale a listar todos ordenados por fecha de ingreso.
-    Usada por el Inventario: mantiene el SQL de búsqueda/filtro en la capa
-    de datos en vez de traer todas las filas y filtrar en Python o en la
-    plantilla.
-    """
+VEHICULOS_POR_PAGINA = 100
+
+
+def _filtro_inventario(query: str = None, estado: str = None) -> tuple:
     if estado is not None and estado not in ESTADOS_VEHICULO:
         raise ValorInvalidoError(f"Estado inválido: {estado}")
-
-    sql = "SELECT * FROM vehiculos WHERE 1=1"
-    params = []
-
+    condiciones, params = [], []
     if query:
-        sql += " AND UPPER(placa) LIKE ?"
+        condiciones.append("UPPER(placa) LIKE ?")
         params.append(f"%{query.strip().upper()}%")
     if estado:
-        sql += " AND estado = ?"
+        condiciones.append("estado = ?")
         params.append(estado)
+    return (" WHERE " + " AND ".join(condiciones)) if condiciones else "", params
 
-    sql += " ORDER BY fecha_ingreso DESC"
 
+def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICULOS_POR_PAGINA,
+                     desplazamiento: int = 0):
+    """
+    Una PÁGINA del Inventario (Prompt 11 punto 3): búsqueda por placa
+    (parcial, sin importar mayúsculas) y filtro por estado, más recientes
+    primero, nunca más de `limite` filas. Antes traía las 108.700 placas
+    de una (7,8 s y ~100 MB de HTML). El total va aparte: contar_vehiculos.
+    Solo las columnas que pinta la tabla.
+    """
+    donde, params = _filtro_inventario(query, estado)
+    # Con búsqueda, "+fecha_ingreso" impide que SQLite recorra el índice de
+    # fecha fila por fila buscando coincidencias (725 ms con "GCT"): filtra
+    # primero y ordena solo lo que coincidió. Sin búsqueda, el índice
+    # (estado, fecha_ingreso) da la página directo.
+    orden = "+fecha_ingreso DESC, id DESC" if query else "fecha_ingreso DESC, id DESC"
+    sql = (f"SELECT placa, tipo_vehiculo, estado, marca, linea, fecha_ingreso, fecha_baja FROM vehiculos{donde}"
+           f" ORDER BY {orden} LIMIT ? OFFSET ?")
     with get_connection() as conn:
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return [dict(r) for r in conn.execute(sql, [*params, int(limite), max(int(desplazamiento), 0)])]
+
+
+def contar_vehiculos(query: str = None, estado: str = None) -> int:
+    """COUNT(*) en SQL con el mismo filtro que buscar_vehiculos."""
+    donde, params = _filtro_inventario(query, estado)
+    with get_connection() as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM vehiculos{donde}", params).fetchone()[0]
 
 
 def buscar_vehiculos_vivo(q: str, estado: str = None, limite: int = 50):
@@ -1405,18 +1454,9 @@ def listar_logs(placa: str = None, usuario_id: int = None, limite: int = 100):
 # necesita y que el bot de Telegram no requería.
 # ---------------------------------------------------------------------------
 
-def listar_todas_las_placas():
-    """
-    Lista TODOS los vehículos (activos y dados de baja), ordenados por
-    fecha de ingreso descendente. El bot solo necesitaba las activas
-    (listar_placas_activas); el inventario del dashboard debe poder
-    mostrar también el historial de bajas.
-    """
-    with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM vehiculos ORDER BY fecha_ingreso DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
+# Prompt 11 punto 3: se quitaron listar_todas_las_placas() y
+# listar_placas_activas() -- traían TODAS las placas sin LIMIT y ya nadie
+# las llamaba. Para listar, usar buscar_vehiculos (paginada).
 
 
 def obtener_usuario_por_id(usuario_id: int):
@@ -1915,14 +1955,50 @@ def listar_ultimos_items_rgm(limite: int = 20):
         return [dict(f) for f in filas]
 
 
+# Prompt 11 punto 3: antes cada consulta hacía vehiculos LEFT JOIN
+# snapshots_placa + GROUP BY v.placa -- agrupar las ~106.000 placas del
+# período "6 meses+" tardaba ~600 ms por consulta (y la pestaña hace dos).
+# Ahora se agrupa solo snapshots_placa (pocas filas, una por placa
+# consultada) y se junta por placa: mismo resultado, sin agrupar vehiculos.
 _EXPR_ESTADO_INFORMACION = f"""
     CASE
-        WHEN MAX(s.creado_en) IS NULL THEN 'SIN_DATOS'
-        WHEN julianday('now', 'localtime') - julianday(MAX(s.creado_en)) <= {VIGENCIA_INFORMACION_DIAS}
+        WHEN sm.ultimo IS NULL THEN 'SIN_DATOS'
+        WHEN julianday('now', 'localtime') - julianday(sm.ultimo) <= {VIGENCIA_INFORMACION_DIAS}
             THEN 'ACTUALIZADA'
         ELSE 'PENDIENTE'
     END
 """
+
+
+def _columna_fecha(con_busqueda: bool) -> str:
+    """Con texto de búsqueda, "+v.fecha_ingreso" hace que SQLite lea la
+    tabla de corrido (filtrando placa y fecha a la vez) en vez de saltar
+    por el índice de fecha a cada una de las ~98.000 placas de un período
+    largo (1,3 s -> decenas de ms). Sin búsqueda, el índice es lo mejor."""
+    return "+v.fecha_ingreso" if con_busqueda else "v.fecha_ingreso"
+
+
+def _sql_placas_periodo(mayor_o_igual: bool, columnas: str = "v.*", solo_con_snapshot: bool = False,
+                        con_busqueda: bool = False) -> str:
+    """SELECT de las placas de un período con su último snapshot y su
+    estado de información (columnas ultimo_snapshot, estado_informacion).
+    Parámetros, en orden: fecha_referencia, q_norm, like_param.
+    `mayor_o_igual` es un booleano interno (nunca texto de usuario).
+    `solo_con_snapshot` (filtros ACTUALIZADA/PENDIENTE): JOIN en vez de
+    LEFT JOIN, para que SQLite parta de las pocas placas consultadas en
+    vez de recorrer todo el período. `con_busqueda`: ver _columna_fecha."""
+    operador = ">=" if mayor_o_igual else "<="
+    union = "JOIN" if solo_con_snapshot else "LEFT JOIN"
+    fecha = _columna_fecha(con_busqueda)
+    return f"""
+        SELECT {columnas}, sm.ultimo AS ultimo_snapshot,
+               {_EXPR_ESTADO_INFORMACION} AS estado_informacion
+        FROM vehiculos v
+        {union} (SELECT placa, MAX(creado_en) AS ultimo FROM snapshots_placa GROUP BY placa) sm
+               ON sm.placa = v.placa
+        WHERE {fecha} {operador} ?
+          AND (? = '' OR UPPER(v.placa) LIKE ?)
+    """
 
 
 def listar_placas_gestion_masiva(
@@ -1938,8 +2014,6 @@ def listar_placas_gestion_masiva(
     por gestion_masiva.calcular_condicion_periodo: >= fecha_referencia
     para los períodos "recientes" (último día/semana/15 días) o <=
     fecha_referencia para los períodos "3+/6+ meses" (antigüedad mínima).
-    `mayor_o_igual` es un booleano controlado internamente (nunca texto
-    de usuario) que decide cuál de los dos operadores usar en el SQL.
 
     Además aplica búsqueda de placa (parcial, insensible a mayúsculas) y
     filtro por estado de información calculado (ACTUALIZADA/PENDIENTE/
@@ -1952,33 +2026,24 @@ def listar_placas_gestion_masiva(
     if filtro_estado and filtro_estado not in ESTADOS_INFORMACION_PLACA:
         raise ValorInvalidoError(f"Estado de información inválido: {filtro_estado}")
 
-    operador = ">=" if mayor_o_igual else "<="
     q_norm = q.strip().upper()
-    like_param = f"%{q_norm}%"
+    con_snapshot = filtro_estado in ("ACTUALIZADA", "PENDIENTE")
+    base_sql = (f"SELECT * FROM ({_sql_placas_periodo(mayor_o_igual, solo_con_snapshot=con_snapshot, con_busqueda=bool(q_norm))}) "
+                "WHERE (? = '' OR estado_informacion = ?)")
+    # Con búsqueda o con un filtro de pocas placas: filtrar primero y ordenar
+    # después ("+" evita que SQLite recorra el índice de fecha de a una).
+    orden = "+fecha_ingreso DESC" if (q_norm or con_snapshot) else "fecha_ingreso DESC"
+    params_base = [fecha_referencia, q_norm, f"%{q_norm}%", filtro_estado, filtro_estado]
 
-    base_sql = f"""
-        SELECT v.*, MAX(s.creado_en) AS ultimo_snapshot,
-               {_EXPR_ESTADO_INFORMACION} AS estado_informacion
-        FROM vehiculos v
-        LEFT JOIN snapshots_placa s ON s.placa = v.placa
-        WHERE v.fecha_ingreso {operador} ?
-          AND (? = '' OR UPPER(v.placa) LIKE ?)
-        GROUP BY v.placa
-        HAVING (? = '' OR estado_informacion = ?)
-    """
-    params_base = [fecha_referencia, q_norm, like_param, filtro_estado, filtro_estado]
-
+    metricas = obtener_metricas_gestion_masiva(fecha_referencia, mayor_o_igual, q)
+    total = metricas[{"": "total", "ACTUALIZADA": "actualizadas", "PENDIENTE": "pendientes",
+                      "SIN_DATOS": "sin_datos"}[filtro_estado]]
     with get_connection() as conn:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM ({base_sql})", params_base
-        ).fetchone()[0]
-
         offset = max(pagina - 1, 0) * por_pagina
         filas = conn.execute(
-            base_sql + " ORDER BY v.fecha_ingreso DESC LIMIT ? OFFSET ?",
+            base_sql + f" ORDER BY {orden} LIMIT ? OFFSET ?",
             params_base + [por_pagina, offset],
         ).fetchall()
-
         return [dict(f) for f in filas], total
 
 
@@ -1994,23 +2059,11 @@ def listar_todas_las_placas_periodo(
     if filtro_estado and filtro_estado not in ESTADOS_INFORMACION_PLACA:
         raise ValorInvalidoError(f"Estado de información inválido: {filtro_estado}")
 
-    operador = ">=" if mayor_o_igual else "<="
     q_norm = q.strip().upper()
-    like_param = f"%{q_norm}%"
-
-    sql = f"""
-        SELECT v.placa, MAX(s.creado_en) AS ultimo_snapshot,
-               {_EXPR_ESTADO_INFORMACION} AS estado_informacion
-        FROM vehiculos v
-        LEFT JOIN snapshots_placa s ON s.placa = v.placa
-        WHERE v.fecha_ingreso {operador} ?
-          AND (? = '' OR UPPER(v.placa) LIKE ?)
-        GROUP BY v.placa
-        HAVING (? = '' OR estado_informacion = ?)
-        ORDER BY v.fecha_ingreso DESC
-    """
+    sql = (f"SELECT placa FROM ({_sql_placas_periodo(mayor_o_igual, 'v.placa, v.fecha_ingreso', con_busqueda=bool(q_norm))}) "
+           "WHERE (? = '' OR estado_informacion = ?) ORDER BY fecha_ingreso DESC")
     with get_connection() as conn:
-        filas = conn.execute(sql, [fecha_referencia, q_norm, like_param, filtro_estado, filtro_estado]).fetchall()
+        filas = conn.execute(sql, [fecha_referencia, q_norm, f"%{q_norm}%", filtro_estado, filtro_estado]).fetchall()
         return [f["placa"] for f in filas]
 
 
@@ -2020,29 +2073,31 @@ def obtener_metricas_gestion_masiva(fecha_referencia: str, mayor_o_igual: bool, 
     tarjetas de métricas: reflejan el período + búsqueda, pero NO el
     filtro de estado (para poder mostrar el desglose completo sin que se
     colapse al aplicar ese mismo filtro).
+
+    Prompt 11 punto 3: sin recorrer las ~106.000 placas con su snapshot.
+    total = COUNT(*) con el índice de fecha; actualizadas/pendientes se
+    cuentan partiendo de snapshots_placa (pocas placas consultadas);
+    sin_datos = el resto. Mismo resultado que antes.
     """
     operador = ">=" if mayor_o_igual else "<="
     q_norm = q.strip().upper()
-    like_param = f"%{q_norm}%"
-
-    sql = f"""
-        SELECT
-            COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN estado_informacion = 'ACTUALIZADA' THEN 1 ELSE 0 END), 0) AS actualizadas,
-            COALESCE(SUM(CASE WHEN estado_informacion = 'PENDIENTE' THEN 1 ELSE 0 END), 0) AS pendientes,
-            COALESCE(SUM(CASE WHEN estado_informacion = 'SIN_DATOS' THEN 1 ELSE 0 END), 0) AS sin_datos
-        FROM (
-            SELECT v.placa, {_EXPR_ESTADO_INFORMACION} AS estado_informacion
-            FROM vehiculos v
-            LEFT JOIN snapshots_placa s ON s.placa = v.placa
-            WHERE v.fecha_ingreso {operador} ?
-              AND (? = '' OR UPPER(v.placa) LIKE ?)
-            GROUP BY v.placa
-        )
-    """
+    params = [fecha_referencia, q_norm, f"%{q_norm}%"]
+    filtro_v = f"{_columna_fecha(bool(q_norm))} {operador} ? AND (? = '' OR UPPER(v.placa) LIKE ?)"
     with get_connection() as conn:
-        fila = conn.execute(sql, [fecha_referencia, q_norm, like_param]).fetchone()
-        return dict(fila)
+        total = conn.execute(f"SELECT COUNT(*) FROM vehiculos v WHERE {filtro_v}", params).fetchone()[0]
+        por_estado = dict(conn.execute(
+            f"""SELECT estado_informacion, COUNT(*) FROM (
+                    SELECT {_EXPR_ESTADO_INFORMACION} AS estado_informacion
+                    FROM (SELECT placa, MAX(creado_en) AS ultimo FROM snapshots_placa GROUP BY placa) sm
+                    JOIN vehiculos v ON v.placa = sm.placa
+                    WHERE {filtro_v}
+                ) GROUP BY estado_informacion""",
+            params,
+        ).fetchall())
+    actualizadas = por_estado.get("ACTUALIZADA", 0)
+    pendientes = por_estado.get("PENDIENTE", 0)
+    return {"total": total, "actualizadas": actualizadas, "pendientes": pendientes,
+            "sin_datos": total - actualizadas - pendientes}
 
 
 # ---------------------------------------------------------------------------
