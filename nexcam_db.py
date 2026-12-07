@@ -518,17 +518,18 @@ def _paginar(sql: str, params: list, limite: Optional[int], despues_de: Optional
 def placas_activas_para_app(usuario: Optional[dict], limite: Optional[int] = None,
                             despues_de: Optional[str] = None) -> list:
     """Primera sincronización (`since` ausente/0): solo activas, filtradas por grado."""
-    grado_sql, grado_params = _filtro_grado_sql(_dias_minimos_para(usuario))
-    sql, params = _paginar(
-        f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND estado = 'activo' AND {grado_sql}",
-        grado_params, limite, despues_de,
-    )
+    condicion, params = _condicion_activas(usuario)
+    sql, params = _paginar(f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND {condicion}", params, limite, despues_de)
     with db.get_connection() as conn:
         return [_vehiculo_para_app(f) for f in conn.execute(sql, params)]
 
 
-def placas_cambiadas_desde(since_ms: int, usuario: Optional[dict], limite: Optional[int] = None,
-                           despues_de: Optional[str] = None) -> list:
+def _condicion_activas(usuario: Optional[dict]) -> tuple:
+    grado_sql, grado_params = _filtro_grado_sql(_dias_minimos_para(usuario))
+    return f"(estado = 'activo' AND {grado_sql})", grado_params
+
+
+def _condicion_cambiadas_desde(since_ms: int, usuario: Optional[dict]) -> tuple:
     """
     Sincronización incremental: placas cuya fila cambió desde `since_ms`
     (actualizado_en >= since, con índice; `>=` y no `>` porque la columna
@@ -555,12 +556,29 @@ def placas_cambiadas_desde(since_ms: int, usuario: Optional[dict], limite: Optio
         condiciones.append("(estado = 'activo' AND fecha_ingreso >= ? AND fecha_ingreso < ?)")
         params += [primer_dia, dia_tope]
 
-    sql, params = _paginar(
-        f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND ({' OR '.join(condiciones)})",
-        params, limite, despues_de,
-    )
+    return f"({' OR '.join(condiciones)})", params
+
+
+def placas_cambiadas_desde(since_ms: int, usuario: Optional[dict], limite: Optional[int] = None,
+                           despues_de: Optional[str] = None) -> list:
+    """Ver _condicion_cambiadas_desde."""
+    condicion, params = _condicion_cambiadas_desde(since_ms, usuario)
+    sql, params = _paginar(f"SELECT {_COLUMNAS_APP} {_FROM_APP} AND {condicion}", params, limite, despues_de)
     with db.get_connection() as conn:
         return [_vehiculo_para_app(f) for f in conn.execute(sql, params)]
+
+
+def contar_placas_para_app(since_ms: int, usuario: Optional[dict]) -> int:
+    """App 0.6.1: cuántas placas trae en total una sincronización (completa
+    si since_ms es 0, incremental si no), con el MISMO filtro que las dos
+    funciones de arriba -- para que el teléfono muestre "Sincronizando N
+    de M". Solo se calcula en la primera página."""
+    if since_ms:
+        condicion, params = _condicion_cambiadas_desde(since_ms, usuario)
+    else:
+        condicion, params = _condicion_activas(usuario)
+    with db.get_connection() as conn:
+        return conn.execute(f"SELECT COUNT(*) {_FROM_APP} AND {condicion}", params).fetchone()[0]
 
 
 # ---------------------------------------------------------------------------

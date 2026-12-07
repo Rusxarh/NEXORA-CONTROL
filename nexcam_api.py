@@ -296,7 +296,9 @@ def api_plates(request: Request, since: int = 0, limit: int = 0, after: str = ""
     Contrato de siempre ({plates, serverTime, full}) más páginas OPCIONALES
     (Prompt 11 punto 1): con ?limit=N (máx. MAX_PLACAS_POR_PAGINA) devuelve
     N placas ordenadas por placa y "next" (la última placa, para pedir la
-    siguiente con ?after=, o null si ya no hay más). Sin ?limit todo sigue
+    siguiente con ?after=, o null si ya no hay más) y, solo en la primera
+    página (sin ?after), "total" de placas de toda la sincronización
+    (para "Sincronizando N de M" en la app 0.6.1). Sin ?limit todo sigue
     igual que antes (la app 0.6.0 no pide páginas). Al paginar, el
     teléfono debe guardar como `since` el serverTime de la PRIMERA página.
 
@@ -315,6 +317,11 @@ def api_plates(request: Request, since: int = 0, limit: int = 0, after: str = ""
     cuerpo = {"plates": plates, "serverTime": server_time, "full": not since}
     if limite:
         cuerpo["next"] = plates[-1]["placa"] if len(plates) == limite else None
+        if not after:
+            # App 0.6.1: "Sincronizando N de M". Solo en la primera página
+            # (un COUNT con índice); las siguientes no lo repiten.
+            cuerpo["total"] = (len(plates) if cuerpo["next"] is None
+                               else nexcam_db.contar_placas_para_app(since, usuario))
     return _json_comprimido(request, cuerpo)
 
 

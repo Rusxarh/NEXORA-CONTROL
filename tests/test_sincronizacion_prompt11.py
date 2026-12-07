@@ -255,7 +255,24 @@ def test_api_plates_por_paginas_opcionales(cliente):
     assert vistas == ["PAG001", "PAG002", "PAG003", "PAG004", "PAG005"]
 
     sin_paginas = cliente.get("/api/plates", headers=cabeceras).json()
-    assert "next" not in sin_paginas and len(sin_paginas["plates"]) == 5
+    assert "next" not in sin_paginas and len(sin_paginas["plates"]) == 5 and "total" not in sin_paginas
+
+
+def test_api_plates_primera_pagina_trae_el_total_para_n_de_m(cliente):
+    admin = _admin()
+    for placa in ("TOT001", "TOT002", "TOT003", "TOT004", "TOT005"):
+        db.insertar_placa(placa, "carro", admin["id"])
+    _envejecer_todo()  # si no, las del mismo segundo que serverTime se repiten (>= a propósito)
+    cabeceras = _sesion_app(cliente, admin)
+
+    primera = cliente.get("/api/plates", params={"limit": 2}, headers=cabeceras).json()
+    assert primera["total"] == 5
+    segunda = cliente.get("/api/plates", params={"limit": 2, "after": primera["next"]}, headers=cabeceras).json()
+    assert "total" not in segunda
+
+    db.cambiar_estado_a_baja("TOT003", admin["id"])
+    r = cliente.get("/api/plates", params={"limit": 2, "since": primera["serverTime"]}, headers=cabeceras).json()
+    assert r["full"] is False and r["total"] == 1 and _placas(r["plates"]) == {"TOT003"}
 
 
 def test_api_plates_incremental_por_http_trae_la_carga_historica(cliente):
