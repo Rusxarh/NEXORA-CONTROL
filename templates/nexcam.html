@@ -72,6 +72,12 @@
                 Calibración: medido {{ coma(d.cam_lecturas_medidas) }} · pedido {{ coma(d.cam_lecturas_pedidas) }} lecturas/s
               </p>
               {% endif %}
+              {% if d.cam_termico is not none or d.cam_reinicios_analisis is not none %}
+              {% set nombres_termico = {-1: 'no la informa', 0: 'normal', 1: 'tibio', 2: 'caliente', 3: 'muy caliente', 4: 'crítico', 5: 'emergencia', 6: 'a punto de apagarse'} %}
+              <p class="{{ 'text-amber-400' if (d.cam_termico or 0) >= 2 or (d.cam_reinicios_analisis or 0) > 0 else 'text-zinc-500' }}" title="Temperatura del teléfono y veces que el vigilante tuvo que reiniciar la lectura (desde que se abrió la app)">
+                Temperatura: {{ nombres_termico.get(d.cam_termico, '—') }} · reinicios del análisis: {{ d.cam_reinicios_analisis if d.cam_reinicios_analisis is not none else '—' }}
+              </p>
+              {% endif %}
               {% if d.cam_ms_ocr is not none or d.cam_ms_conversion is not none %}
               <p class="text-zinc-600" title="Milisegundos por cuadro (mediana): conversión, giro/recorte, detector y ML Kit">
                 ms: conversión {{ coma(d.cam_ms_conversion) }} · giro {{ coma(d.cam_ms_giro) }} · detector {{ coma(d.cam_ms_detector) }} · ML Kit {{ coma(d.cam_ms_ocr) }}

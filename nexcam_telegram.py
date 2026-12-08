@@ -300,6 +300,7 @@ class BotTelegram:
         self.esperando = {}   # chat_id -> {"que": ..., "hasta": datetime}
         self.sesiones = {}    # device_uuid -> sesión de cámara en vivo
         self._alertas_sin_sesion = {}  # (device_uuid, placa) -> estado de alerta (Prompt 2, sin sesión de cámara)
+        self._posibles_sin_sesion = {}  # (device_uuid, placa) -> time.time() del último aviso de posible (0.6.3.1)
         # chat_id -> {"message_id","creado_en","timer","viendo_pagina","pendiente",
         # "ultima_edicion","ultimo_texto","ultimo_teclado"} del mensaje de
         # "🕒 Últimas" EN VIVO de ese chat (Prompt 6 punto 3).
@@ -879,6 +880,14 @@ class BotTelegram:
         placa = p["placa"]
         sesion = self.sesiones.get(p.get("device_uuid"))
 
+        # NEXCAM 0.6.3.1: "posible coincidencia" (letra confundida o menos de
+        # 95 %): el teléfono solo vibra. Aquí, un mensaje SILENCIOSO y solo a
+        # Admin con las dos placas. Si después sube a alarma, llega otra
+        # lectura con alerta="alarma" y sigue el camino de siempre.
+        if p.get("alerta") == "posible":
+            self._posible_coincidencia(p, sesion)
+            return
+
         # Lectura tardía (llegó de la cola del teléfono, de antes de que
         # esta sesión de cámara empezara): nunca edita la alerta de la
         # sesión actual como si fuera nueva. Si nunca se avisó esta placa
@@ -905,6 +914,32 @@ class BotTelegram:
             sesion["alertas"][placa] = estado
         else:
             self._alertas_sin_sesion[clave] = estado
+
+    def _posible_coincidencia(self, p: dict, sesion: Optional[dict]):
+        """Aviso silencioso (disable_notification) solo a Admin, una vez por
+        placa por sesión de cámara (o por TG_REPETIR_MIN sin sesión)."""
+        placa = p["placa"]
+        if sesion is not None:
+            vistas = sesion.setdefault("posibles", set())
+            if placa in vistas or placa in sesion["alertas"]:
+                return
+            vistas.add(placa)
+        else:
+            clave = (p.get("device_uuid"), placa)
+            antes = self._posibles_sin_sesion.get(clave)
+            if antes and time.time() - antes < TG_REPETIR_MIN * 60:
+                return
+            self._posibles_sin_sesion[clave] = time.time()
+        leida = p.get("leida")
+        if p.get("porque") == "letra" and leida and leida != placa:
+            linea = f"Leí <b>{_esc(_fmt_placa(leida))}</b> · ¿<b>{_esc(_fmt_placa(placa))}</b>?"
+        else:
+            conf = p.get("confidence")
+            pct = f" · confianza {round(conf * 100)} %" if isinstance(conf, (int, float)) else ""
+            linea = f"<b>{_esc(_fmt_placa(placa))}</b>{pct}"
+        texto = ("🟡 Posible coincidencia (sin alarma)\n" + linea + "\n"
+                 f"{_esc(p.get('operador') or '')} · {_esc(p.get('device') or 'Teléfono')}, {_hora(p.get('ts'))}")
+        self._a_todos(texto, extra={"disable_notification": True}, chats=self._chats_admin())
 
     def _texto_estado(self) -> str:
         dispositivos = nexcam_db.listar_dispositivos()

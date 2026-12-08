@@ -215,6 +215,12 @@ COLUMNAS_CAMARA_063 = {
     "cam_lecturas_pedidas": "REAL",
     "cam_escala": "REAL",
 }
+# App 0.6.3.1: reinicios del análisis (vigilante de la cámara) y temperatura
+# del teléfono (PowerManager: −1 no lo informa, 0 normal … 6 a punto de apagarse).
+COLUMNAS_CAMARA_0631 = {
+    "cam_reinicios_analisis": "INTEGER",
+    "cam_termico": "INTEGER",
+}
 PERFILES_CAMARA = ("normal", "detalle", "rapida", "respaldo")
 _RE_RESOLUCION = re.compile(r"^\d{2,5}x\d{2,5}$")
 
@@ -223,15 +229,27 @@ def _migrar_columnas_camara():
     """Aditiva e idempotente; copia de la base antes, solo si falta alguna columna."""
     with db.get_connection() as conn:
         existentes = {f["name"] for f in conn.execute("PRAGMA table_info(nexcam_dispositivos)")}
-    todas = {**COLUMNAS_CAMARA, **COLUMNAS_CAMARA_063}
+    todas = {**COLUMNAS_CAMARA, **COLUMNAS_CAMARA_063, **COLUMNAS_CAMARA_0631}
     faltan = [c for c in todas if c not in existentes]
     if not faltan:
         return
-    version = "0.6.2" if any(c in COLUMNAS_CAMARA for c in faltan) else "0.6.3"
+    if any(c in COLUMNAS_CAMARA for c in faltan):
+        version = "0.6.2"
+    elif any(c in COLUMNAS_CAMARA_063 for c in faltan):
+        version = "0.6.3"
+    else:
+        version = "0.6.3.1"
     db.respaldar_base(f"antes-camara-telefonos-{version}")
     with db.get_connection() as conn:
         for columna in faltan:
             conn.execute(f"ALTER TABLE nexcam_dispositivos ADD COLUMN {columna} {todas[columna]}")
+
+
+def _entero(valor, minimo: int, maximo: int) -> Optional[int]:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or valor != int(valor):
+        return None
+    n = int(valor)
+    return n if minimo <= n <= maximo else None
 
 
 def _numero(valor, maximo: float) -> Optional[float]:
@@ -263,15 +281,18 @@ def guardar_datos_camara(device_uuid: str, datos) -> bool:
     pedidas = _numero(datos.get("lecturas_pedidas"), 30)
     escala = datos.get("escala")
     escala = float(escala) if isinstance(escala, (int, float)) and 0.5 <= escala <= 1 else None
-    if all(v is None for v in (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas)):
+    # 0.6.3.1 (opcionales).
+    reinicios = _entero(datos.get("reinicios_analisis"), 0, 1_000_000)
+    termico = _entero(datos.get("termico"), -1, 6)
+    if all(v is None for v in (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas, reinicios)):
         return False
     with db.get_connection() as conn:
         conn.execute(
             """UPDATE nexcam_dispositivos SET cam_modelo = ?, cam_perfil = ?, cam_resolucion = ?,
                cam_lecturas_s = ?, cam_ms_cuadro = ?, cam_ms_conversion = ?, cam_ms_giro = ?,
                cam_ms_detector = ?, cam_ms_ocr = ?, cam_lecturas_medidas = ?, cam_lecturas_pedidas = ?,
-               cam_escala = ?, cam_actualizado = ? WHERE device_uuid = ?""",
-            (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas, escala,
+               cam_escala = ?, cam_reinicios_analisis = ?, cam_termico = ?, cam_actualizado = ? WHERE device_uuid = ?""",
+            (modelo, perfil, resolucion, lecturas, ms, *desglose, medidas, pedidas, escala, reinicios, termico,
              datetime.now().strftime(FORMATO_FECHA), device_uuid),
         )
     return True

@@ -362,7 +362,13 @@ async def detections_upload(request: Request, authorization: Optional[str] = Hea
         # texto, así que se arma aquí solo para el evento (el bot de
         # Telegram lo usa en la cámara en vivo -- sin esto, siempre
         # mostraba el "Teléfono" genérico).
-        broadcast("detection.hit", {**det, "device": nexcam_db.descripcion_dispositivo(sesion["device_uuid"])})
+        # NEXCAM 0.6.3.1: el teléfono dice si fue ALARMA (exacta y ≥ 95 %) o
+        # POSIBLE COINCIDENCIA (sin sonido). No se guarda: solo decide cómo
+        # avisa el bot (la posible va solo a Admin y en silencio). Teléfonos
+        # viejos no lo mandan: se sigue como antes.
+        alerta = b.get("alerta") if b.get("alerta") in ("alarma", "posible") else None
+        broadcast("detection.hit", {**det, "device": nexcam_db.descripcion_dispositivo(sesion["device_uuid"]),
+                                    "alerta": alerta, "porque": b.get("porque") if alerta == "posible" else None})
 
         # RGM automático (FASE 6): SOLO coincidencia exacta de una placa que
         # está en lista en este momento. Una "posible coincidencia" (gemelo
