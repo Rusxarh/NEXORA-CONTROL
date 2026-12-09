@@ -172,11 +172,14 @@ def test_placas_dadas_de_baja_y_reactivadas_entran_a_la_sincronizacion_de_la_app
 def test_paginas_de_baja_y_reactivacion_abren_con_pestanas_activas(cliente):
     _crear_admin("admin.web1")
     _login_web(cliente, "admin.web1")
-    for ruta, texto in (("/gestion-masiva/baja", "Baja masiva"), ("/gestion-masiva/reactivacion", "Reactivación masiva")):
+    # Prompt 21: la Baja masiva es el modo BORRAR de la pantalla única de
+    # carga (la pestaña "Cargar / borrar placas" apunta a /vehiculos/carga-masiva).
+    for ruta, texto in (("/gestion-masiva/baja", 'data-modo="borrar"'), ("/gestion-masiva/reactivacion", "Reactivación masiva")):
         r = cliente.get(ruta)
         assert r.status_code == 200
         assert texto in r.text
-        assert 'href="/gestion-masiva/baja"' in r.text
+        assert 'href="/vehiculos/carga-masiva"' in r.text
+        assert 'href="/gestion-masiva/reactivacion"' in r.text
         assert "Próximamente" not in r.text
 
 

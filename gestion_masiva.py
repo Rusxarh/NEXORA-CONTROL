@@ -569,9 +569,272 @@ def _trabajo_en_segundo_plano(job_id: str, placas: list, operacion: str, usuario
         })
 
 
+# ---------------------------------------------------------------------------
+# Prompt 21: Carga masiva "limpieza de placas" (como Orion). Una sola
+# pantalla con dos modos: CARGAR (alta/actualización, con "Grado de las
+# placas") y BORRAR (la Baja masiva de arriba, solo cambia el estado).
+# Reusa la caja inteligente del Prompt 11 (carga_archivos.extraer_placas)
+# y el mismo esquema de trabajo: copia de la base, lotes con barra de
+# avance y UN solo registro de auditoría "CARGA_MASIVA".
+# ---------------------------------------------------------------------------
+
+TAMANO_LOTE_CARGA = 500
+_EXTRAS_DE_ARCHIVO: dict = {}  # token -> {placa: campos extra del archivo}; los últimos pocos
+_MAXIMO_EXTRAS_GUARDADOS = 5
+
+
+def _grado_desde_form(grado: str) -> int:
+    try:
+        numero = int(str(grado).strip().replace("Grado", "").strip() or 1)
+    except ValueError:
+        numero = 1
+    return min(max(numero, 1), 3)
+
+
+def _placas_para_carga(extraido: dict, incluir_motos: bool) -> tuple:
+    import carga_archivos
+
+    carros, motos = carga_archivos.separar_motos(extraido["placas"])
+    return (carros + motos if incluir_motos else carros), carros, motos
+
+
+def revisar_carga(extraido: dict, grado: int, incluir_motos: bool, con_detalle: bool = False) -> dict:
+    """Lo que la pantalla muestra debajo de la caja y en la confirmación:
+    placas válidas (carros), motos aparte, omitidos, repetidas y, contra la
+    base, cuántas son nuevas, cuántas ya están activas, cuántas tienen
+    otro grado y cuáles estaban dadas de baja. Conteos siempre reales;
+    las listas que viajan al navegador, recortadas (salvo "placas", que es
+    lo que ALISTAR escribe en la caja, y las dadas de baja con detalle,
+    que el diálogo recorre una por una)."""
+    a_cargar, carros, motos = _placas_para_carga(extraido, incluir_motos)
+    clasificadas = db.clasificar_placas_para_carga(a_cargar, grado, con_detalle=con_detalle)
+    de_baja = clasificadas["de_baja"]
+    return {
+        "ok": True,
+        "grado": grado,
+        "placas": carros,
+        "motos": motos,
+        "a_cargar": a_cargar,
+        "total_a_cargar": len(a_cargar),
+        "omitidos": extraido["omitidos"][:MAXIMO_EN_LISTA],
+        "total_omitidos": len(extraido["omitidos"]),
+        "repetidas": extraido.get("repetidas", 0),
+        "total_nuevas": len(clasificadas["nuevas"]),
+        "total_ya_activas": len(clasificadas["ya_activas"]),
+        "con_otro_grado": clasificadas["con_otro_grado"][:MAXIMO_EN_LISTA],
+        "total_con_otro_grado": len(clasificadas["con_otro_grado"]),
+        "de_baja": de_baja if con_detalle else [d["placa"] for d in de_baja[:MAXIMO_EN_LISTA]],
+        "total_de_baja": len(de_baja),
+    }
+
+
+def _resumen_carga_para_log(resumen: dict, grado: int, origen: str) -> str:
+    nuevas = resumen["nuevas"]
+    muestra = ", ".join(nuevas[:50]) + (f"… y {len(nuevas) - 50} más" if len(nuevas) > 50 else "")
+    return (
+        f"Carga masiva ({origen}), Grado {grado}: {len(nuevas)} nuevas, {len(resumen['ya_existian'])} ya existían, "
+        f"{len(resumen['reactivadas'])} reactivadas, {len(resumen['omitidas'])} omitidas, "
+        f"{resumen['grado_actualizado']} con grado actualizado"
+        + (f". Nuevas: {muestra}" if nuevas else ".")
+    )
+
+
+def ejecutar_carga_masiva(placas: list, grado: int, usuario_id: int, reactivar=(), actualizar_grado: bool = False,
+                          extras: Optional[dict] = None, origen: str = "web", al_avanzar=None) -> dict:
+    """Lógica pura (sin HTTP). Copia de la base, lotes de
+    TAMANO_LOTE_CARGA y un único log CARGA_MASIVA. Por lote:
+    - dadas de baja que están en `reactivar`: se reactivan (misma lógica
+      que la Reactivación masiva: conservan fecha de ingreso e historial);
+      las demás dadas de baja se omiten.
+    - el resto va a db.aplicar_carga_masiva: nuevas se insertan, activas
+      se actualizan solo con los campos extra del archivo (si los hay).
+    - nuevas y reactivadas quedan con `grado`; las activas con otro grado
+      solo cambian si `actualizar_grado`.
+    `extras` = {placa: campos del archivo} (fecha de ingreso, banco...)."""
+    import carga_archivos
+
+    extras = extras or {}
+    reactivar = set(reactivar)
+    resumen = {"nuevas": [], "ya_existian": [], "reactivadas": [], "omitidas": [], "grado_actualizado": 0}
+    if not placas:
+        return resumen
+    marca = datetime.now().strftime("%Y%m%d-%H%M%S")
+    db.respaldar_base(f"antes-carga-masiva-{marca}")
+    procesadas = 0
+    for i in range(0, len(placas), TAMANO_LOTE_CARGA):
+        lote = placas[i:i + TAMANO_LOTE_CARGA]
+        clasificadas = db.clasificar_placas_para_carga(lote, grado)
+        de_baja = [d["placa"] for d in clasificadas["de_baja"]]
+        reactivadas = db.aplicar_operacion_masiva([p for p in de_baja if p in reactivar], "reactivacion")["aplicables"]
+        omitir = set(de_baja) - set(reactivadas)
+        items = []
+        for placa in lote:
+            if placa in omitir:
+                continue
+            item = {"placa": placa, "tipo_vehiculo": "moto" if carga_archivos.es_moto(placa) else "carro"}
+            item.update({k: v for k, v in extras.get(placa, {}).items() if k not in ("placa", "tipo_vehiculo")})
+            items.append(item)
+        parcial = db.aplicar_carga_masiva(items, usuario_id, registrar_auditoria_individual=False)
+        ya_reactivadas = set(reactivadas)
+        resumen["nuevas"].extend(parcial["insertadas"])
+        resumen["ya_existian"].extend(p for p in parcial["actualizadas"] + parcial["sin_cambios"] if p not in ya_reactivadas)
+        resumen["reactivadas"].extend(reactivadas)
+        resumen["omitidas"].extend([p for p in lote if p in omitir] + parcial["invalidas"] + parcial["de_baja_no_tocadas"])
+        if grado > 1:
+            db.asignar_grado(parcial["insertadas"] + reactivadas, grado)
+        if actualizar_grado and clasificadas["con_otro_grado"]:
+            resumen["grado_actualizado"] += db.asignar_grado([c["placa"] for c in clasificadas["con_otro_grado"]], grado)
+        procesadas += len(lote)
+        if al_avanzar:
+            al_avanzar(procesadas)
+    db.registrar_log(usuario_id, "CARGA_MASIVA", None, _resumen_carga_para_log(resumen, grado, origen))
+    try:
+        import vehiculos
+
+        vehiculos._avisar_ya_vistas_de_carga(resumen["nuevas"] + resumen["reactivadas"])
+    except Exception:
+        pass
+    return resumen
+
+
+def _trabajo_carga_en_segundo_plano(job_id: str, placas: list, grado: int, usuario_id: int, reactivar,
+                                    actualizar_grado: bool, extras: dict):
+    def al_avanzar(procesadas):
+        with _LOCK_TRABAJOS_OPERACION_MASIVA:
+            _TRABAJOS_OPERACION_MASIVA[job_id]["procesadas"] = procesadas
+
+    try:
+        resumen = ejecutar_carga_masiva(placas, grado, usuario_id, reactivar, actualizar_grado, extras,
+                                        "web", al_avanzar)
+    except Exception as e:
+        with _LOCK_TRABAJOS_OPERACION_MASIVA:
+            _TRABAJOS_OPERACION_MASIVA[job_id].update(estado="error", error=str(e))
+        return
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        _TRABAJOS_OPERACION_MASIVA[job_id].update(estado="listo", resumen={
+            "nuevas": len(resumen["nuevas"]),
+            "ya_existian": len(resumen["ya_existian"]),
+            "reactivadas": len(resumen["reactivadas"]),
+            "omitidas": len(resumen["omitidas"]),
+            "grado_actualizado": resumen["grado_actualizado"],
+            "grado": grado,
+        })
+
+
+def vista_carga_unificada(request: Request, usuario_actual: dict, modo: str):
+    """Página única CARGAR / BORRAR (GET /vehiculos/carga-masiva y
+    GET /gestion-masiva/baja)."""
+    return templates.TemplateResponse(
+        request,
+        "carga_unificada.html",
+        {
+            "request": request,
+            "usuario_actual": usuario_actual,
+            "modo": modo,
+            "grados": db.GRADOS_OPERATIVOS,
+            "ruta_activa": "gestion_masiva",
+        },
+    )
+
+
+@router.post("/gestion-masiva/carga/revisar")
+def revisar_carga_ruta(
+    texto: str = Form(""),
+    grado: str = Form("1"),
+    incluir_motos: str = Form(""),
+    detalle: str = Form(""),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    import carga_archivos
+
+    return revisar_carga(carga_archivos.extraer_placas(texto), _grado_desde_form(grado),
+                         incluir_motos == "1", con_detalle=detalle == "1")
+
+
+@router.post("/gestion-masiva/carga/archivo")
+def archivo_carga_ruta(
+    archivo: UploadFile = File(...),
+    grado: str = Form("1"),
+    incluir_motos: str = Form(""),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    """Las placas del archivo se escriben en la caja (mismo camino que el
+    texto pegado). Si es el CSV/Excel consolidado (fecha de ingreso,
+    banco, deudor...), esos datos se guardan aparte con un `extras_token`
+    que vuelve en "aplicar": así se respeta la fecha de ingreso original."""
+    import carga_archivos
+
+    nombre = archivo.filename or ""
+    contenido = archivo.file.read()
+    try:
+        extraido = carga_archivos.extraer_placas_de_archivo(nombre, contenido)
+    except carga_archivos.FormatoArchivoNoReconocido as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"No se pudo leer el archivo: {e}"}, status_code=400)
+
+    extras = {}
+    try:
+        for item in carga_archivos.leer_items_de_archivo(nombre, contenido)["items"]:
+            campos = {k: v for k, v in item.items() if k not in ("placa", "tipo_vehiculo") and v}
+            if campos:
+                extras[item["placa"]] = campos
+    except Exception:
+        extras = {}
+    respuesta = revisar_carga(extraido, _grado_desde_form(grado), incluir_motos == "1")
+    if extras:
+        token = uuid.uuid4().hex
+        with _LOCK_TRABAJOS_OPERACION_MASIVA:
+            _EXTRAS_DE_ARCHIVO[token] = extras
+            while len(_EXTRAS_DE_ARCHIVO) > _MAXIMO_EXTRAS_GUARDADOS:
+                _EXTRAS_DE_ARCHIVO.pop(next(iter(_EXTRAS_DE_ARCHIVO)))
+        respuesta["extras_token"] = token
+        respuesta["total_con_datos"] = len(extras)
+        respuesta["total_con_fecha"] = sum(1 for c in extras.values() if c.get("fecha_ingreso_original"))
+    return respuesta
+
+
+@router.post("/gestion-masiva/carga/aplicar")
+def aplicar_carga_ruta(
+    texto: str = Form(""),
+    grado: str = Form("1"),
+    incluir_motos: str = Form(""),
+    confirmar: str = Form(""),
+    reactivar: str = Form(""),
+    actualizar_grado: str = Form(""),
+    extras_token: str = Form(""),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    import carga_archivos
+
+    if confirmar != "SI":
+        return JSONResponse({"ok": False, "error": "Falta la confirmación."}, status_code=400)
+    placas, _, _ = _placas_para_carga(carga_archivos.extraer_placas(texto), incluir_motos == "1")
+    if not placas:
+        return JSONResponse({"ok": False, "error": "No se encontró ninguna placa válida."}, status_code=400)
+    numero_grado = _grado_desde_form(grado)
+    a_reactivar = carga_archivos.extraer_placas(reactivar)["placas"]
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        extras = _EXTRAS_DE_ARCHIVO.get(extras_token, {}) if extras_token else {}
+
+    job_id = uuid.uuid4().hex
+    with _LOCK_TRABAJOS_OPERACION_MASIVA:
+        _TRABAJOS_OPERACION_MASIVA[job_id] = {
+            "operacion": "carga", "total": len(placas), "procesadas": 0,
+            "estado": "en_curso", "resumen": None, "error": None,
+        }
+    threading.Thread(
+        target=_trabajo_carga_en_segundo_plano,
+        args=(job_id, placas, numero_grado, usuario_actual["id"], a_reactivar, actualizar_grado == "1", extras),
+        daemon=True,
+    ).start()
+    return {"ok": True, "job_id": job_id}
+
+
 @router.get("/gestion-masiva/baja")
 def baja_masiva_vista(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
-    return _vista_operacion_masiva(request, usuario_actual, "baja")
+    # Prompt 21: la Baja masiva es el modo BORRAR de la pantalla única.
+    return vista_carga_unificada(request, usuario_actual, "borrar")
 
 
 @router.get("/gestion-masiva/reactivacion")

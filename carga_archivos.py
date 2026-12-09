@@ -219,6 +219,7 @@ def extraer_placas(texto: str) -> dict:
     pedazos de texto que no son placa (sin repetir), para mostrarlos."""
     placas, omitidos = [], []
     vistas_placas, vistos_omitidos = set(), set()
+    repetidas = 0
     for token in _RE_SEPARADORES.split(_sin_tildes(texto or "").upper()):
         token = token.strip("-")
         if not token:
@@ -230,10 +231,30 @@ def extraer_placas(texto: str) -> dict:
                 if placa not in vistas_placas:
                     vistas_placas.add(placa)
                     placas.append(placa)
+                else:
+                    repetidas += 1
         elif token not in vistos_omitidos:
             vistos_omitidos.add(token)
             omitidos.append(token)
-    return {"placas": placas, "omitidos": omitidos}
+    # Prompt 21: "repetidas" = cuántas veces más apareció una placa que ya
+    # se había contado (la placa cuenta una sola vez).
+    return {"placas": placas, "omitidos": omitidos, "repetidas": repetidas}
+
+
+_RE_CARRO = re.compile(r"^[A-Z]{3}[0-9]{3}$")
+
+
+def es_moto(placa: str) -> bool:
+    """Placa de moto colombiana: LLLDDL (la cámara de NEXCAM solo busca
+    carros, LLLDDD)."""
+    return not _RE_CARRO.match(placa)
+
+
+def separar_motos(placas: list) -> tuple:
+    """(carros, motos), conservando el orden."""
+    carros = [p for p in placas if not es_moto(p)]
+    motos = [p for p in placas if es_moto(p)]
+    return carros, motos
 
 
 def extraer_placas_de_archivo(nombre_archivo: str, contenido: bytes) -> dict:

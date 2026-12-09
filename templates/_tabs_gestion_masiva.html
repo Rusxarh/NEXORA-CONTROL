@@ -7,15 +7,14 @@
   "Carga masiva" es /vehiculos/carga-masiva y "Consulta / Estudio masivo"
   es /gestion-masiva. Baja masiva (/gestion-masiva/baja) y Reactivación
   masiva (/gestion-masiva/reactivacion) llegaron en el Prompt 11 punto 4.
+  Prompt 21: Carga y Baja son ahora UNA pantalla con dos modos (CARGAR /
+  BORRAR, templates/carga_unificada.html); /gestion-masiva/baja abre esa
+  pantalla en modo BORRAR.
 #}
 <div class="flex flex-wrap gap-2 mb-6">
   <a href="/vehiculos/carga-masiva"
-     class="btn-sm {{ 'btn-primary' if seccion_activa == 'carga' else 'btn-secondary' }}">
-    📥 Carga masiva de placas
-  </a>
-  <a href="/gestion-masiva/baja"
-     class="btn-sm {{ 'btn-primary' if seccion_activa == 'baja' else 'btn-secondary' }}">
-    📤 Baja masiva
+     class="btn-sm {{ 'btn-primary' if seccion_activa in ('carga', 'baja') else 'btn-secondary' }}">
+    📥 Cargar / borrar placas
   </a>
   <a href="/gestion-masiva/reactivacion"
      class="btn-sm {{ 'btn-primary' if seccion_activa == 'reactivacion' else 'btn-secondary' }}">

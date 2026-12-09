@@ -59,7 +59,24 @@ def calcular_grado_placa(fecha_ingreso, ahora: Optional[datetime] = None) -> int
     return 1
 
 
-def operador_puede_trabajar_placa(grado_operativo: str, fecha_ingreso_placa, ahora: Optional[datetime] = None) -> bool:
+def grado_efectivo(fecha_ingreso, grado_asignado=None, ahora: Optional[datetime] = None) -> int:
+    """
+    Prompt 21: grado con el que trabaja una placa = el MAYOR entre el de
+    su antigüedad y el que el Admin le asignó al cargarla
+    (vehiculos.grado_asignado). Sin grado asignado (o con 1) es
+    exactamente calcular_grado_placa, como antes. Asignar un grado nunca
+    "rejuvenece" una placa: solo puede adelantarla.
+    """
+    por_edad = calcular_grado_placa(fecha_ingreso, ahora)
+    try:
+        asignado = int(grado_asignado or 1)
+    except (TypeError, ValueError):
+        asignado = 1
+    return max(por_edad, min(max(asignado, 1), 3))
+
+
+def operador_puede_trabajar_placa(grado_operativo: str, fecha_ingreso_placa, ahora: Optional[datetime] = None,
+                                  grado_asignado=None) -> bool:
     """
     El Grado Operativo del Operador es su nivel MÍNIMO de antigüedad
     permitido, no un valor exacto (Etapa 4.6 §13): Grado 1 ve toda placa,
@@ -68,7 +85,7 @@ def operador_puede_trabajar_placa(grado_operativo: str, fecha_ingreso_placa, aho
     """
     if grado_operativo not in GRADO_A_NUMERO:
         return False
-    return GRADO_A_NUMERO[grado_operativo] <= calcular_grado_placa(fecha_ingreso_placa, ahora)
+    return GRADO_A_NUMERO[grado_operativo] <= grado_efectivo(fecha_ingreso_placa, grado_asignado, ahora)
 
 
 # ---------------------------------------------------------------------------

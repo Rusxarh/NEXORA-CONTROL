@@ -893,6 +893,26 @@ def optimizar_db():
         print(f"AVISO: PRAGMA optimize falló: {e}")
 
 
+def _migrar_grado_asignado():
+    """
+    Prompt 21: vehiculos.grado_asignado (INTEGER NULL, migración aditiva).
+    Es el grado que el Admin elige al cargar placas ("Grado de las
+    placas"). El grado EFECTIVO de una placa es el mayor entre este y el
+    que da su antigüedad (camara.grado_efectivo): NULL o 1 deja todo
+    exactamente como antes. Agregar la columna no cambia ninguna fila ni
+    su actualizado_en. Copia la base antes, solo la vez que se agrega.
+    """
+    with get_connection() as conn:
+        columnas = {fila["name"] for fila in conn.execute("PRAGMA table_info(vehiculos)")}
+        if "grado_asignado" in columnas:
+            return
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if hay_filas:
+        respaldar_base("antes-grado-asignado-prompt21")
+    with get_connection() as conn:
+        conn.execute("ALTER TABLE vehiculos ADD COLUMN grado_asignado INTEGER")
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -922,6 +942,7 @@ def inicializar_db():
         _migrar_columnas_vehiculo_consolidado(conn)
         _migrar_prioridad_rgm_cola(conn)
     _migrar_actualizado_en_vehiculos()
+    _migrar_grado_asignado()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()
@@ -1477,6 +1498,127 @@ def aplicar_operacion_masiva(placas: list, operacion: str) -> dict:
         "ya_estaban": [p for p in placas if estados.get(p) == estado_nuevo],
         "no_existen": [p for p in placas if p not in estados],
     }
+
+
+# ---------------------------------------------------------------------------
+# Prompt 21: carga masiva unificada ("limpieza de placas" como Orion)
+# ---------------------------------------------------------------------------
+
+def _grado_por_antiguedad(fecha_ingreso) -> int:
+    import camara
+    try:
+        return camara.calcular_grado_placa(fecha_ingreso)
+    except Exception:
+        return 1
+
+
+def _ultima_fuente_por_placa(conn, placas: list) -> dict:
+    """placa -> {"fuente", "fecha", "detalle"} con lo último que se supo de
+    cada placa: un RGM / Rama Judicial (snapshots_placa), un avistamiento
+    de NEXCAM (con ubicación si la trae) o un registro de Auditoría
+    (Telegram, panel...). La propia baja no cuenta: no dice dónde estuvo
+    la placa. Solo lectura."""
+    candidatos = {}
+
+    def proponer(placa, fuente, fecha, detalle=""):
+        if not fecha:
+            return
+        actual = candidatos.get(placa)
+        if actual is None or str(fecha) > str(actual["fecha"]):
+            candidatos[placa] = {"fuente": fuente, "fecha": str(fecha)[:16], "detalle": detalle}
+
+    for i in range(0, len(placas), 900):
+        lote = placas[i:i + 900]
+        marcas = ",".join("?" * len(lote))
+        for f in conn.execute(
+            f"""SELECT placa, fuente, MAX(creado_en) AS fecha FROM snapshots_placa
+                WHERE placa IN ({marcas}) GROUP BY placa, fuente""", lote):
+            proponer(f["placa"], "Rama Judicial" if f["fuente"] == "JUDICIAL" else f["fuente"], f["fecha"])
+        try:
+            for f in conn.execute(
+                f"""SELECT a.placa, a.recibido_en AS fecha, a.lat, a.lng, a.operador FROM nexcam_avistamientos a
+                    JOIN (SELECT placa, MAX(recibido_en) AS m FROM nexcam_avistamientos
+                          WHERE placa IN ({marcas}) GROUP BY placa) u
+                      ON u.placa = a.placa AND u.m = a.recibido_en""", lote):
+                detalle = f"{f['lat']:.5f}, {f['lng']:.5f}" if f["lat"] is not None and f["lng"] is not None else ""
+                if f["operador"]:
+                    detalle = (detalle + " · " if detalle else "") + f["operador"]
+                proponer(f["placa"], "NEXCAM", f["fecha"], detalle)
+        except sqlite3.OperationalError:
+            pass  # base sin la tabla de NEXCAM todavía
+        for f in conn.execute(
+            f"""SELECT l.placa_afectada AS placa, l.accion, l.fecha_hora AS fecha FROM logs_auditoria l
+                JOIN (SELECT placa_afectada, MAX(fecha_hora) AS m FROM logs_auditoria
+                      WHERE placa_afectada IN ({marcas}) AND accion NOT LIKE '%BAJA%'
+                      GROUP BY placa_afectada) u
+                  ON u.placa_afectada = l.placa_afectada AND u.m = l.fecha_hora
+                WHERE l.accion NOT LIKE '%BAJA%'""", lote):
+            accion = f["accion"] or ""
+            fuente = "Telegram" if "TELEGRAM" in accion.upper() else "Auditoría"
+            proponer(f["placa"], fuente, f["fecha"], accion)
+    return candidatos
+
+
+def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = False) -> dict:
+    """Sin escribir nada: de `placas` (normalizadas, sin repetir) cuáles
+    son nuevas, cuáles ya están activas (y de esas, cuáles tienen otro
+    grado efectivo que el que quedaría con `grado`) y cuáles estaban dadas
+    de baja. Con `con_detalle`, cada dada de baja trae su fecha de baja,
+    su fecha de ingreso y la última fuente conocida (para el diálogo
+    "¿Volver a activarla?")."""
+    import camara
+
+    filas = {}
+    with get_connection() as conn:
+        for i in range(0, len(placas), 900):
+            lote = placas[i:i + 900]
+            marcas = ",".join("?" * len(lote))
+            for f in conn.execute(
+                f"""SELECT placa, estado, fecha_ingreso, fecha_baja, grado_asignado
+                    FROM vehiculos WHERE placa IN ({marcas})""", lote):
+                filas[f["placa"]] = dict(f)
+        resultado = {"nuevas": [], "ya_activas": [], "con_otro_grado": [], "de_baja": []}
+        for placa in placas:
+            fila = filas.get(placa)
+            if fila is None:
+                resultado["nuevas"].append(placa)
+            elif fila["estado"] == "activo":
+                resultado["ya_activas"].append(placa)
+                por_edad = _grado_por_antiguedad(fila["fecha_ingreso"])
+                actual = max(por_edad, fila["grado_asignado"] or 1)
+                quedaria = camara.grado_efectivo(fila["fecha_ingreso"], grado)
+                if actual != quedaria:
+                    resultado["con_otro_grado"].append({"placa": placa, "grado_actual": actual, "grado_nuevo": quedaria})
+            else:
+                resultado["de_baja"].append({
+                    "placa": placa,
+                    "fecha_baja": (fila["fecha_baja"] or "")[:16],
+                    "fecha_ingreso": (fila["fecha_ingreso"] or "")[:16],
+                })
+        if con_detalle and resultado["de_baja"]:
+            fuentes = _ultima_fuente_por_placa(conn, [d["placa"] for d in resultado["de_baja"]])
+            for d in resultado["de_baja"]:
+                d["ultima_fuente"] = fuentes.get(d["placa"])
+    return resultado
+
+
+def asignar_grado(placas: list, grado) -> int:
+    """Pone grado_asignado (NULL si grado es None o 1: "como antes") en un
+    lote de hasta 900 placas, con actualizado_en = ahora para que NEXCAM
+    lo reciba en la próxima sincronización. Nunca toca fecha_ingreso.
+    Devuelve cuántas filas cambiaron."""
+    if not placas:
+        return 0
+    if len(placas) > 900:
+        raise ValorInvalidoError("Un lote de asignación de grado admite máximo 900 placas")
+    valor = grado if grado and grado > 1 else None
+    marcas = ",".join("?" * len(placas))
+    with get_connection() as conn:
+        return conn.execute(
+            f"""UPDATE vehiculos SET grado_asignado = ?, actualizado_en = datetime('now', 'localtime')
+                WHERE placa IN ({marcas}) AND grado_asignado IS NOT ?""",
+            [valor, *placas, valor],
+        ).rowcount
 
 
 # ---------------------------------------------------------------------------

@@ -358,25 +358,14 @@ def dar_de_baja(
 def carga_masiva_vista(
     request: Request,
     usuario_actual: dict = Depends(usuarios.requerir_admin),
-    mensaje: Optional[str] = None,
-    tipo: str = "info",
 ):
-    return templates.TemplateResponse(
-        request,
-        "carga_masiva.html",
-        {
-            "request": request,
-            "tipos_vehiculo": db.TIPOS_VEHICULO,
-            "usuario_actual": usuario_actual,
-            "mensaje": mensaje,
-            "tipo_mensaje": tipo,
-            # "gestion_masiva" (no "carga_masiva"): Carga masiva ahora vive
-            # dentro del módulo único "Gestión masiva de placas" en el
-            # sidebar (ver base.html/_tabs_gestion_masiva.html); no tiene
-            # su propia entrada de sidebar independiente.
-            "ruta_activa": "gestion_masiva",
-        },
-    )
+    """Prompt 21: pantalla única de carga masiva ("limpieza de placas"),
+    modo CARGAR. El modo BORRAR es GET /gestion-masiva/baja. Las rutas
+    POST de abajo (texto "PLACA,tipo,obs" y subir-archivo) se conservan:
+    las usan Telegram y los clientes que ya existían."""
+    import gestion_masiva
+
+    return gestion_masiva.vista_carga_unificada(request, usuario_actual, "cargar")
 
 
 def _parsear_linea_carga_simple(linea: str) -> Optional[dict]:
@@ -746,7 +735,7 @@ def vehiculo_ficha_vista(
 
     placa_normalizada = placa.strip().upper()
     vehiculo = db.obtener_ficha_vehiculo(placa_normalizada)
-    grado_placa = camara.calcular_grado_placa(vehiculo["fecha_ingreso"]) if vehiculo else None
+    grado_placa = camara.grado_efectivo(vehiculo["fecha_ingreso"], vehiculo.get("grado_asignado")) if vehiculo else None
     vistas = nexcam_db.vistas_de([placa_normalizada]).get(placa_normalizada)
     snapshot_rgm = db.obtener_ultimo_snapshot_por_fuente(placa_normalizada, "RGM")
     snapshot_judicial = db.obtener_ultimo_snapshot_por_fuente(placa_normalizada, "JUDICIAL")

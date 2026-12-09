@@ -606,13 +606,20 @@ def _filtro_grado_sql(dias_minimos: Optional[int], hoy: Optional[datetime] = Non
     if dias_minimos == 0:
         return "1 = 1", []
     limite = ((hoy or datetime.now()).date() - timedelta(days=dias_minimos - 1)).isoformat()
-    return "fecha_ingreso < ?", [limite]
+    # Prompt 21: o la placa ya tiene la antigüedad, o el Admin le asignó
+    # al cargarla un grado igual o mayor (camara.grado_efectivo).
+    grado = _GRADO_POR_DIAS_MINIMOS.get(dias_minimos, 3)
+    return "(fecha_ingreso < ? OR COALESCE(grado_asignado, 1) >= ?)", [limite, grado]
 
 
-def _visible_para(usuario: Optional[dict], fecha_ingreso) -> bool:
+_GRADO_POR_DIAS_MINIMOS = {dias: grado for grado, dias in _DIAS_MINIMOS_POR_GRADO.items()}
+
+
+def _visible_para(usuario: Optional[dict], fecha_ingreso, grado_asignado=None) -> bool:
     if usuario is None or usuario["rol"] == "Admin":
         return True
-    return camara.operador_puede_trabajar_placa(usuario.get("grado_operativo"), fecha_ingreso)
+    return camara.operador_puede_trabajar_placa(usuario.get("grado_operativo"), fecha_ingreso,
+                                                grado_asignado=grado_asignado)
 
 
 def _paginar(sql: str, params: list, limite: Optional[int], despues_de: Optional[str]) -> tuple:

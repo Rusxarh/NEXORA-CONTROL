@@ -1,0 +1,484 @@
+{% extends "base.html" %}
+{% block titulo %}Carga masiva de placas · NEXORA{% endblock %}
+
+{#
+  Prompt 21: carga masiva "limpieza de placas" (como Orion). Una sola
+  pantalla con dos modos:
+    CARGAR -> alta / actualización (POST /gestion-masiva/carga/...), con
+              "Grado de las placas" y la pregunta una por una para las
+              placas que estaban dadas de baja.
+    BORRAR -> la Baja masiva del Prompt 11 (POST /gestion-masiva/baja/...):
+              solo cambia el estado, nunca borra filas.
+  La caja es la misma caja inteligente del Prompt 11
+  (carga_archivos.extraer_placas). Un archivo (.txt/.csv/.xlsx) se vuelca
+  en la caja; si es el CSV consolidado, sus datos (fecha de ingreso,
+  banco...) viajan aparte con un token y se respetan al aplicar.
+#}
+
+{% block contenido %}
+{% set seccion_activa = 'carga' %}
+{% include "_tabs_gestion_masiva.html" %}
+
+<div class="nx-cm" id="nx-cm" data-modo="{{ modo }}">
+
+  <div class="nx-cm-cabeza">
+    <div class="nx-seg nx-seg-grande" id="nx-cm-modo" data-segmented data-segmented-manual role="radiogroup" aria-label="Modo">
+      <span class="nx-seg-pill" aria-hidden="true"></span>
+      <button type="button" class="nx-seg-btn {{ 'es-activo' if modo == 'cargar' }}" data-seg="cargar" role="radio" aria-checked="{{ 'true' if modo == 'cargar' else 'false' }}">⬆ CARGAR</button>
+      <button type="button" class="nx-seg-btn {{ 'es-activo' if modo == 'borrar' }}" data-seg="borrar" role="radio" aria-checked="{{ 'true' if modo == 'borrar' else 'false' }}">🗑 BORRAR</button>
+    </div>
+
+    <label class="nx-cm-grado" id="nx-cm-grado-caja">
+      <span>Grado de las placas</span>
+      <select id="nx-cm-grado" class="input-field">
+        {% for g in grados %}
+        <option value="{{ loop.index }}" {{ 'selected' if loop.first }}>{{ g }}</option>
+        {% endfor %}
+      </select>
+    </label>
+
+    <label class="nx-cm-check">
+      <input type="checkbox" id="nx-cm-motos"> Incluir motos
+    </label>
+
+    <button type="button" class="btn-secondary btn-sm nx-cm-archivo" id="nx-cm-boton-archivo">📁 Subir archivo</button>
+    <input id="nx-cm-input-archivo" type="file" accept=".txt,.csv,.xlsx,.xlsm" hidden>
+  </div>
+
+  <p class="nx-cm-ayuda" id="nx-cm-ayuda-modo"></p>
+
+  <section class="card nx-cm-tarjeta">
+    <label for="nx-cm-caja" class="nx-cm-etiqueta">Pegar texto de WhatsApp / Telegram / correo</label>
+    <div class="nx-cm-zona" id="nx-cm-zona">
+      <textarea id="nx-cm-caja" rows="7" class="input-field font-mono" spellcheck="false"
+                placeholder="Pega aquí el mensaje tal como llegó: ABC123, XYZ-789, DEF456GHI012… o el chat completo con horas y nombres. También puedes arrastrar un archivo .txt, .csv o .xlsx."></textarea>
+      <div class="nx-cm-soltar" aria-hidden="true">Suelta el archivo aquí</div>
+    </div>
+
+    <div class="nx-cm-lectura" id="nx-cm-lectura" aria-live="polite">
+      <div class="nx-cm-linea">
+        <span><b id="nx-cm-n-validas">0</b> placas válidas detectadas</span>
+        <a href="#" class="nx-cm-ver" data-ver="validas">Ver lista</a>
+        <span class="nx-cm-sutil" id="nx-cm-repetidas"></span>
+        <span class="nx-cm-sutil" id="nx-cm-contra-base"></span>
+      </div>
+      <div class="nx-cm-chips" id="nx-cm-chips-validas" hidden></div>
+
+      <div class="nx-cm-linea" id="nx-cm-linea-motos" hidden>
+        <span><b id="nx-cm-n-motos">0</b> motos (no las busca la cámara)</span>
+        <a href="#" class="nx-cm-ver" data-ver="motos">Ver lista</a>
+        <span class="nx-cm-sutil" id="nx-cm-motos-estado"></span>
+      </div>
+      <div class="nx-cm-chips" id="nx-cm-chips-motos" hidden></div>
+
+      <div class="nx-cm-linea">
+        <span><b id="nx-cm-n-omitidos">0</b> omitidos</span>
+        <a href="#" class="nx-cm-ver" data-ver="omitidos">Ver detalles</a>
+      </div>
+      <div class="nx-cm-chips nx-cm-chips-omitidos" id="nx-cm-chips-omitidos" hidden></div>
+    </div>
+
+    <div class="nx-cm-botones">
+      <button type="button" id="nx-cm-alistar" class="btn-secondary">🧹 ALISTAR</button>
+      <button type="button" id="nx-cm-principal" class="btn-primary nx-cm-principal" disabled>CARGAR PLACAS</button>
+    </div>
+
+    <div id="nx-cm-progreso" class="nx-cm-progreso" hidden>
+      <p id="nx-cm-progreso-texto">Procesando…</p>
+      <progress id="nx-cm-progreso-barra" value="0" max="1"></progress>
+    </div>
+    <div id="nx-cm-resultado" class="nx-cm-resultado" hidden></div>
+  </section>
+</div>
+
+<!-- Confirmación con el conteo real -->
+<div id="nx-cm-modal" class="nx-cm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="nx-cm-modal-titulo">
+  <div class="card nx-cm-modal-caja">
+    <h2 id="nx-cm-modal-titulo">¿Confirmar operación?</h2>
+    <dl class="nx-cm-resumen" id="nx-cm-resumen"></dl>
+    <label class="nx-cm-check" id="nx-cm-actualizar-caja" hidden>
+      <input type="checkbox" id="nx-cm-actualizar-grado"> <span id="nx-cm-actualizar-texto"></span>
+    </label>
+    <p class="nx-cm-sutil" id="nx-cm-modal-nota"></p>
+    <div class="nx-cm-modal-botones">
+      <button type="button" class="btn-secondary" id="nx-cm-cancelar">CANCELAR</button>
+      <button type="button" class="btn-primary" id="nx-cm-proceder">SÍ, PROCEDER</button>
+    </div>
+  </div>
+</div>
+
+<!-- Dadas de baja: una por una -->
+<div id="nx-cm-baja" class="nx-cm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="nx-cm-baja-titulo">
+  <div class="card nx-cm-modal-caja">
+    <p class="nx-cm-sutil" id="nx-cm-baja-contador">Placa 1 de 1</p>
+    <h2 id="nx-cm-baja-titulo">Placa previamente dada de baja</h2>
+    <p><span class="nx-placa-co nx-cm-placa-grande" id="nx-cm-baja-placa">—</span></p>
+    <dl class="nx-cm-resumen">
+      <dt>Fecha de baja</dt><dd id="nx-cm-baja-fecha">—</dd>
+      <dt>Fecha de ingreso</dt><dd id="nx-cm-baja-ingreso">—</dd>
+      <dt>Última ubicación / fuente</dt><dd id="nx-cm-baja-fuente">—</dd>
+    </dl>
+    <p class="nx-cm-pregunta">¿Volver a activarla?</p>
+    <label class="nx-cm-check"><input type="checkbox" id="nx-cm-baja-todas"> Aplicar a todas las restantes</label>
+    <div class="nx-cm-modal-botones">
+      <button type="button" class="btn-secondary" id="nx-cm-baja-omitir">Omitir</button>
+      <button type="button" class="btn-primary" id="nx-cm-baja-confirmar">Confirmar</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var POLL_MS = 400;
+  var MAX_CHIPS = 300;
+  var raiz = document.getElementById('nx-cm');
+  var modo = raiz.getAttribute('data-modo');
+  var $ = function (id) { return document.getElementById(id); };
+  var caja = $('nx-cm-caja');
+  var principal = $('nx-cm-principal');
+  var ultima = null;          // última lectura de la caja (POST /gestion-masiva/carga/revisar)
+  var extrasToken = '';       // datos del CSV consolidado (fecha de ingreso, banco…)
+  var temporizador = null;
+  var abiertos = {};
+
+  var TEXTOS = {
+    cargar: {
+      boton: 'CARGAR PLACAS', url: '/vehiculos/carga-masiva',
+      ayuda: 'Alta y actualización: las placas nuevas quedan activas con el grado elegido. Las que estaban dadas de baja se preguntan una por una.'
+    },
+    borrar: {
+      boton: 'BORRAR PLACAS', url: '/gestion-masiva/baja',
+      ayuda: 'Baja masiva: no borra la placa, solo cambia su estado a "baja" y la cámara deja de alertarla.'
+    }
+  };
+
+  function grado() { return $('nx-cm-grado').value; }
+  function incluirMotos() { return $('nx-cm-motos').checked ? '1' : ''; }
+  function plural(n, uno, varios) { return n + ' ' + (n === 1 ? uno : varios); }
+
+  function chips(contenedor, lista, total, clase) {
+    contenedor.innerHTML = '';
+    lista.slice(0, MAX_CHIPS).forEach(function (t) {
+      var s = document.createElement('span');
+      s.className = clase;
+      s.textContent = t;
+      contenedor.appendChild(s);
+    });
+    if (total > Math.min(lista.length, MAX_CHIPS)) {
+      var mas = document.createElement('span');
+      mas.className = 'nx-cm-sutil';
+      mas.textContent = '… y ' + (total - Math.min(lista.length, MAX_CHIPS)) + ' más';
+      contenedor.appendChild(mas);
+    }
+  }
+
+  function pintar(r) {
+    ultima = r;
+    $('nx-cm-n-validas').textContent = r.placas.length;
+    $('nx-cm-n-omitidos').textContent = r.total_omitidos;
+    $('nx-cm-repetidas').textContent = r.repetidas ? '· ' + plural(r.repetidas, 'repetida', 'repetidas') + ' (cuentan una vez)' : '';
+    $('nx-cm-n-motos').textContent = r.motos.length;
+    $('nx-cm-linea-motos').hidden = r.motos.length === 0;
+    $('nx-cm-motos-estado').textContent = r.motos.length ? (incluirMotos() ? '· se incluyen' : '· no se incluyen (marca "Incluir motos")') : '';
+    if (modo === 'cargar' && r.total_a_cargar) {
+      var partes = [plural(r.total_nuevas, 'nueva', 'nuevas'), r.total_ya_activas + ' ya activas'];
+      if (r.total_de_baja) partes.push(r.total_de_baja + ' dadas de baja antes');
+      $('nx-cm-contra-base').textContent = '· ' + partes.join(' · ');
+    } else {
+      $('nx-cm-contra-base').textContent = '';
+    }
+    chips($('nx-cm-chips-validas'), r.placas, r.placas.length, 'nx-placa-co nx-cm-chip');
+    chips($('nx-cm-chips-motos'), r.motos, r.motos.length, 'nx-placa-co nx-cm-chip nx-cm-chip-moto');
+    chips($('nx-cm-chips-omitidos'), r.omitidos, r.total_omitidos, 'nx-cm-chip-omitido');
+    ['validas', 'motos', 'omitidos'].forEach(function (k) { mostrarChips(k, !!abiertos[k]); });
+    principal.disabled = !r.total_a_cargar;
+  }
+
+  function mostrarChips(clave, visible) {
+    abiertos[clave] = visible;
+    $('nx-cm-chips-' + clave).hidden = !visible;
+    var enlace = raiz.querySelector('[data-ver="' + clave + '"]');
+    enlace.textContent = visible ? 'Ocultar' : (clave === 'omitidos' ? 'Ver detalles' : 'Ver lista');
+  }
+  raiz.querySelectorAll('[data-ver]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault();
+      var k = a.getAttribute('data-ver');
+      mostrarChips(k, !abiertos[k]);
+    });
+  });
+
+  function revisar(detalle) {
+    var datos = new FormData();
+    datos.append('texto', caja.value);
+    datos.append('grado', grado());
+    datos.append('incluir_motos', incluirMotos());
+    if (detalle) datos.append('detalle', '1');
+    return fetch('/gestion-masiva/carga/revisar', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) { if (r.ok) pintar(r); return r; });
+  }
+  function revisarLuego() { clearTimeout(temporizador); temporizador = setTimeout(revisar, 300); }
+  caja.addEventListener('input', function () { if (!caja.value.trim()) extrasToken = ''; revisarLuego(); });
+  $('nx-cm-motos').addEventListener('change', function () { revisar(); });
+  $('nx-cm-grado').addEventListener('change', function () { revisar(); });
+
+  $('nx-cm-alistar').addEventListener('click', function () {
+    revisar().then(function (r) { if (r.ok) caja.value = r.a_cargar.join('\n'); });
+  });
+
+  // ---- modo CARGAR / BORRAR
+  function aplicarModo(nuevo, inicial) {
+    modo = nuevo;
+    raiz.setAttribute('data-modo', modo);
+    principal.textContent = TEXTOS[modo].boton;
+    principal.classList.toggle('nx-cm-peligro', modo === 'borrar');
+    $('nx-cm-grado-caja').hidden = modo !== 'cargar';
+    $('nx-cm-ayuda-modo').textContent = TEXTOS[modo].ayuda;
+    if (!inicial && window.history && history.replaceState) history.replaceState(null, '', TEXTOS[modo].url);
+    if (ultima) pintar(ultima);
+  }
+  var selector = $('nx-cm-modo');
+  if (window.NxMotion) {
+    NxMotion.segmentado(selector, function (b) { aplicarModo(b.getAttribute('data-seg')); });
+  } else {
+    selector.querySelectorAll('[data-seg]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        selector.querySelectorAll('[data-seg]').forEach(function (x) { x.classList.toggle('es-activo', x === b); });
+        aplicarModo(b.getAttribute('data-seg'));
+      });
+    });
+  }
+  aplicarModo(modo, true);
+
+  // ---- resultado y avance
+  function resultado(texto, esError) {
+    var el = $('nx-cm-resultado');
+    el.textContent = texto;
+    el.className = 'nx-cm-resultado ' + (esError ? 'es-error' : 'es-ok');
+    el.hidden = false;
+  }
+  function progreso(texto, valor, total) {
+    $('nx-cm-progreso').hidden = false;
+    $('nx-cm-progreso-texto').textContent = texto;
+    var barra = $('nx-cm-progreso-barra');
+    if (valor === null) { barra.removeAttribute('value'); } else { barra.max = total || 1; barra.value = valor; }
+  }
+  function sinProgreso() { $('nx-cm-progreso').hidden = true; }
+
+  function vigilar(base, jobId, alTerminar) {
+    fetch(base + '/progreso/' + jobId)
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok) { sinProgreso(); resultado('No se pudo seguir el avance.', true); return; }
+        progreso('Procesando ' + d.procesadas + ' de ' + d.total + '…', d.procesadas, d.total);
+        if (d.estado === 'error') { sinProgreso(); resultado('No se pudo aplicar: ' + (d.error || 'error desconocido'), true); return; }
+        if (d.estado === 'listo') {
+          sinProgreso();
+          alTerminar(d.resumen);
+          caja.value = '';
+          extrasToken = '';
+          revisar();
+          return;
+        }
+        setTimeout(function () { vigilar(base, jobId, alTerminar); }, POLL_MS);
+      })
+      .catch(function () { setTimeout(function () { vigilar(base, jobId, alTerminar); }, POLL_MS); });
+  }
+
+  function enviar(base, datos, alTerminar) {
+    progreso('Guardando copia de la base y empezando…', null);
+    $('nx-cm-resultado').hidden = true;
+    fetch(base + '/aplicar', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) { sinProgreso(); resultado(r.error || 'No se pudo aplicar.', true); return; }
+        vigilar(base, r.job_id, alTerminar);
+      })
+      .catch(function () { sinProgreso(); resultado('No se pudo aplicar (sin conexión).', true); });
+  }
+
+  // ---- confirmación
+  var modal = $('nx-cm-modal');
+  var alProceder = null;
+  function fila(dt, dd) {
+    var a = document.createElement('dt'); a.textContent = dt;
+    var b = document.createElement('dd'); b.textContent = dd;
+    $('nx-cm-resumen').appendChild(a); $('nx-cm-resumen').appendChild(b);
+  }
+  function abrirModal(filas, nota, puedeProceder, proceder) {
+    $('nx-cm-resumen').innerHTML = '';
+    filas.forEach(function (f) { fila(f[0], f[1]); });
+    $('nx-cm-modal-nota').textContent = nota || '';
+    $('nx-cm-proceder').hidden = !puedeProceder;
+    alProceder = proceder;
+    modal.hidden = false;
+    $(puedeProceder ? 'nx-cm-proceder' : 'nx-cm-cancelar').focus();
+  }
+  $('nx-cm-cancelar').addEventListener('click', function () { modal.hidden = true; });
+  $('nx-cm-proceder').addEventListener('click', function () { modal.hidden = true; if (alProceder) alProceder(); });
+
+  principal.addEventListener('click', function () {
+    $('nx-cm-resultado').hidden = true;
+    if (modo === 'cargar') confirmarCarga(); else confirmarBaja();
+  });
+
+  function confirmarCarga() {
+    revisar(true).then(function (r) {
+      if (!r.ok || !r.total_a_cargar) { resultado('No se encontró ninguna placa válida en la caja.', true); return; }
+      var operacion = r.total_nuevas && r.total_ya_activas ? 'CARGA / ACTUALIZACIÓN' : (r.total_nuevas ? 'CARGA' : 'ACTUALIZACIÓN');
+      var filas = [
+        ['Operación', operacion],
+        ['Placas válidas', String(r.total_a_cargar) + (r.motos.length && incluirMotos() ? ' (con ' + plural(r.motos.length, 'moto', 'motos') + ')' : '')],
+        ['Nuevas', String(r.total_nuevas)],
+        ['Ya activas (' + (extrasToken ? 'se actualizan con los datos del archivo' : 'se omiten') + ')', String(r.total_ya_activas)],
+        ['Dadas de baja antes', String(r.total_de_baja) + (r.total_de_baja ? ' (se pregunta una por una)' : '')],
+        ['Grado', 'Grado ' + r.grado]
+      ];
+      var cajaGrado = $('nx-cm-actualizar-caja');
+      $('nx-cm-actualizar-grado').checked = false;
+      cajaGrado.hidden = !r.total_con_otro_grado;
+      $('nx-cm-actualizar-texto').textContent = 'Actualizar su grado a ' + r.grado + ' (' +
+        plural(r.total_con_otro_grado, 'placa activa tiene', 'placas activas tienen') + ' otro grado)';
+      var nota = r.total_omitidos ? plural(r.total_omitidos, 'pedazo de texto omitido', 'pedazos de texto omitidos') + ' (no son placas).' : '';
+      abrirModal(filas, nota, true, function () { preguntarDadasDeBaja(r.de_baja, function (reactivar) { aplicarCarga(reactivar); }); });
+    });
+  }
+
+  function aplicarCarga(reactivar) {
+    var datos = new FormData();
+    datos.append('texto', caja.value);
+    datos.append('grado', grado());
+    datos.append('incluir_motos', incluirMotos());
+    datos.append('confirmar', 'SI');
+    datos.append('reactivar', reactivar.join('\n'));
+    datos.append('actualizar_grado', $('nx-cm-actualizar-grado').checked ? '1' : '');
+    datos.append('extras_token', extrasToken);
+    enviar('/gestion-masiva/carga', datos, function (s) {
+      var texto = 'Listo: ' + plural(s.nuevas, 'nueva', 'nuevas') + ' · ' + s.ya_existian + ' ya existían · ' +
+        plural(s.reactivadas, 'reactivada', 'reactivadas') + ' · ' + plural(s.omitidas, 'omitida', 'omitidas') + '.';
+      if (s.grado_actualizado) texto += ' ' + plural(s.grado_actualizado, 'placa', 'placas') + ' con grado actualizado a ' + s.grado + '.';
+      resultado(texto + ' NEXCAM las recibe en su próxima sincronización. Quedó registrado en Auditoría.', false);
+    });
+  }
+
+  // ---- dadas de baja: una por una
+  var dialogo = $('nx-cm-baja');
+  function preguntarDadasDeBaja(lista, alTerminar) {
+    var reactivar = [];
+    var i = 0;
+    if (!lista || !lista.length) { alTerminar(reactivar); return; }
+    $('nx-cm-baja-todas').checked = false;
+    function mostrar() {
+      var d = lista[i];
+      $('nx-cm-baja-contador').textContent = 'Placa ' + (i + 1) + ' de ' + lista.length;
+      $('nx-cm-baja-placa').textContent = d.placa;
+      $('nx-cm-baja-fecha').textContent = d.fecha_baja || '—';
+      $('nx-cm-baja-ingreso').textContent = d.fecha_ingreso || '—';
+      var f = d.ultima_fuente;
+      $('nx-cm-baja-fuente').textContent = f ? f.fuente + ' · ' + f.fecha + (f.detalle ? ' · ' + f.detalle : '') : 'Sin datos';
+      dialogo.hidden = false;
+      $('nx-cm-baja-confirmar').focus();
+    }
+    function siguiente(confirmar) {
+      var todas = $('nx-cm-baja-todas').checked;
+      var hasta = todas ? lista.length : i + 1;
+      for (var k = i; k < hasta; k++) { if (confirmar) reactivar.push(lista[k].placa); }
+      i = hasta;
+      if (i >= lista.length) { dialogo.hidden = true; terminar(); return; }
+      mostrar();
+    }
+    function terminar() {
+      $('nx-cm-baja-omitir').onclick = null;
+      $('nx-cm-baja-confirmar').onclick = null;
+      alTerminar(reactivar);
+    }
+    $('nx-cm-baja-omitir').onclick = function () { siguiente(false); };
+    $('nx-cm-baja-confirmar').onclick = function () { siguiente(true); };
+    mostrar();
+  }
+
+  // ---- BORRAR (Baja masiva del Prompt 11)
+  function textoValido() { return (ultima ? ultima.a_cargar : []).join('\n'); }
+  function confirmarBaja() {
+    revisar().then(function (r) {
+      if (!r.ok || !r.total_a_cargar) { resultado('No se encontró ninguna placa válida en la caja.', true); return; }
+      var datos = new FormData();
+      datos.append('texto', textoValido());
+      fetch('/gestion-masiva/baja/revisar', { method: 'POST', body: datos })
+        .then(function (x) { return x.json(); })
+        .then(function (b) {
+          if (!b.ok) { resultado('No se pudo revisar.', true); return; }
+          var filas = [
+            ['Operación', 'BAJA'],
+            ['Placas válidas', String(b.placas.length)],
+            ['Se dan de baja', String(b.total_aplicables)],
+            ['Ya estaban de baja (no se tocan)', String(b.total_ya_estaban)],
+            ['No existen en la base', String(b.total_no_existen)]
+          ];
+          var nota = b.total_aplicables ? 'Dar de baja no borra la placa: solo cambia su estado.' : 'Ninguna de estas placas se puede dar de baja.';
+          abrirModal(filas, nota, b.total_aplicables > 0, aplicarBaja);
+          $('nx-cm-actualizar-caja').hidden = true;
+        });
+    });
+  }
+  function aplicarBaja() {
+    var datos = new FormData();
+    datos.append('texto', textoValido());
+    datos.append('confirmar', 'SI');
+    enviar('/gestion-masiva/baja', datos, function (s) {
+      resultado('Listo: ' + s.aplicadas + ' dadas de baja · ' + s.ya_estaban + ' ya estaban de baja · ' +
+        s.no_existen + ' no existen en la base. Quedó registrado en Auditoría.', false);
+    });
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !modal.hidden) modal.hidden = true;
+  });
+
+  // ---- archivo: sus placas se escriben en la caja y siguen el mismo camino
+  var zona = $('nx-cm-zona');
+  var input = $('nx-cm-input-archivo');
+  $('nx-cm-boton-archivo').addEventListener('click', function () { input.click(); });
+  function subir(archivo) {
+    if (!archivo) return;
+    $('nx-cm-resultado').hidden = true;
+    progreso('Leyendo "' + archivo.name + '"…', null);
+    var datos = new FormData();
+    datos.append('archivo', archivo);
+    datos.append('grado', grado());
+    datos.append('incluir_motos', incluirMotos());
+    fetch('/gestion-masiva/carga/archivo', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        sinProgreso();
+        if (!r.ok) { resultado(r.error || 'No se pudo leer el archivo.', true); return; }
+        caja.value = r.placas.concat(r.motos).join('\n');
+        extrasToken = r.extras_token || '';
+        pintar(r);
+        var texto = '"' + archivo.name + '": ' + plural(r.placas.length, 'placa válida', 'placas válidas');
+        if (r.motos.length) texto += ', ' + plural(r.motos.length, 'moto', 'motos');
+        if (r.total_omitidos) texto += ', ' + r.total_omitidos + ' omitidos';
+        if (r.total_con_fecha) texto += '. Trae fecha de ingreso para ' + r.total_con_fecha + ': se respeta al cargar';
+        resultado(texto + '. Revisa y pulsa "' + principal.textContent + '".', false);
+      })
+      .catch(function () { sinProgreso(); resultado('No se pudo subir el archivo (sin conexión).', true); });
+  }
+  input.addEventListener('change', function () { subir(input.files[0]); input.value = ''; });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    zona.addEventListener(ev, function (e) {
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0) { e.preventDefault(); zona.classList.add('es-soltando'); }
+    });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    zona.addEventListener(ev, function () { zona.classList.remove('es-soltando'); });
+  });
+  zona.addEventListener('drop', function (e) {
+    var archivo = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (archivo) { e.preventDefault(); subir(archivo); }
+  });
+})();
+</script>
+{% endblock %}
