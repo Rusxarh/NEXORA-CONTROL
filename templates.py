@@ -57,3 +57,62 @@ def fecha_co(valor):
 
 
 templates.env.filters["fecha_co"] = fecha_co
+
+
+# ---------------------------------------------------------------------------
+# Rediseño del layout: datos pequeños que base.html muestra en TODAS las
+# páginas (contadores del menú, estado de NEXCAM, campana, fecha). Son solo
+# lecturas; ninguna ruta cambia. Si algo falla, el layout se pinta igual sin
+# esos datos (nunca tumba una página por un contador).
+# ---------------------------------------------------------------------------
+
+_DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def nx_hoy() -> str:
+    """'martes 9 de diciembre' en hora de Colombia (topbar)."""
+    ahora = datetime.now(_BOGOTA)
+    return f"{_DIAS[ahora.weekday()]} {ahora.day} de {_MESES[ahora.month - 1]}"
+
+
+def nx_lateral() -> dict:
+    """
+    Contadores del menú y estado de NEXCAM:
+    - coincidencias_hoy: placas de la lista que leyó la cámara hoy (Inicio, NEXCAM y campana);
+    - telefonos_en_linea / telefonos_autorizados / pendientes_autorizar;
+    - ultima_lectura: recibido_en de la última placa recibida;
+    - avisos: las últimas coincidencias de hoy (campana).
+    """
+    vacio = {
+        "ok": False, "coincidencias_hoy": 0, "leidas_hoy": 0, "telefonos_en_linea": 0,
+        "telefonos_autorizados": 0, "pendientes_autorizar": 0, "ultima_lectura": None, "avisos": [],
+    }
+    try:
+        import database as db
+        import nexcam_db
+
+        resumen = nexcam_db.resumen_avistamientos_hoy()
+        dispositivos = nexcam_db.listar_dispositivos()
+        autorizados = [d for d in dispositivos if d["authorized"] and not d["revoked"]]
+        with db.get_connection() as conn:
+            fila = conn.execute(
+                "SELECT recibido_en FROM nexcam_avistamientos ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return {
+            "ok": True,
+            "coincidencias_hoy": resumen["coincidencias"],
+            "leidas_hoy": resumen["leidas"],
+            "telefonos_en_linea": sum(1 for d in autorizados if d["online"]),
+            "telefonos_autorizados": len(autorizados),
+            "pendientes_autorizar": sum(1 for d in dispositivos if not d["authorized"] and not d["revoked"]),
+            "ultima_lectura": fila["recibido_en"] if fila else None,
+            "avisos": nexcam_db.avistamientos_en_lista_hoy(5),
+        }
+    except Exception:  # noqa: BLE001 -- un contador nunca tumba la página
+        return vacio
+
+
+templates.env.globals["nx_hoy"] = nx_hoy
+templates.env.globals["nx_lateral"] = nx_lateral

@@ -1,158 +1,204 @@
 {% extends "base.html" %}
 {% from "_macros.html" import placa %}
-{% block titulo %}Hoy · NEXORA{% endblock %}
+{% block titulo %}Inicio · NEXORA{% endblock %}
 
 {% block contenido %}
-<div class="space-y-6">
+{% set dias = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'] %}
+{% set meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'] %}
+{% set autorizados = telefonos | selectattr('authorized') | list %}
+{% set n_autorizados = autorizados | length %}
+{% set n_en_linea = telefonos_en_linea | length %}
+{% set es_admin = usuario_actual.rol == 'Admin' %}
 
-  {% set dias = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'] %}
-  {% set meses = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'] %}
-  <div class="flex flex-wrap items-start justify-between gap-4">
-    <div>
-      <h1 class="titulo-pagina">Hoy, {{ dias[ahora.weekday()] }} {{ ahora.day }} de {{ meses[ahora.month - 1] }}</h1>
-      <p class="text-sm text-zinc-400 mt-1">
-        {% if coincidencias_hoy %}
-        <span class="text-zinc-100 font-semibold">{{ coincidencias_hoy }}</span> placa(s) de la lista aparecieron hoy.
-        {% else %}
-        Ninguna placa de la lista ha aparecido todavía hoy.
-        {% endif %}
-      </p>
-    </div>
-    <div class="flex flex-wrap gap-2">
-      <a href="/consulta" class="btn-secondary">Buscar placa</a>
-      <a href="/vehiculos/carga-masiva" class="btn-primary">Cargar lista del día</a>
-    </div>
-  </div>
-
-  <!-- Franja de 4 cifras -->
-  <div class="card grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0" style="padding:0;">
-    <div class="p-5 text-center sm:border-r border-zinc-800">
-      <p class="text-3xl font-semibold text-zinc-100">{{ total_activos }}</p>
-      <p class="text-xs text-zinc-500 mt-1">Placas en la lista</p>
-    </div>
-    <div class="p-5 text-center sm:border-r border-zinc-800">
-      <p class="text-3xl font-semibold text-zinc-100">{{ leidas_hoy }}</p>
-      <p class="text-xs text-zinc-500 mt-1">Leídas hoy</p>
-    </div>
-    <div class="p-5 text-center sm:border-r border-zinc-800">
-      <p class="text-3xl font-semibold text-red-400">{{ coincidencias_hoy }}</p>
-      <p class="text-xs text-zinc-500 mt-1">Coincidencias</p>
-    </div>
-    <div class="p-5 text-center">
-      <p class="text-3xl font-semibold text-zinc-100">{{ telefonos_en_linea | length }} <span class="text-base text-zinc-500">/ {{ telefonos | selectattr('authorized') | list | length }}</span></p>
-      <p class="text-xs text-zinc-500 mt-1">Teléfonos en línea</p>
-    </div>
-  </div>
-
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-    <!-- Izquierda: coincidencias de hoy -->
-    <section class="lg:col-span-2 card">
-      <h2 class="text-sm font-semibold text-zinc-100 mb-4">Coincidencias de hoy</h2>
-      {% if not coincidencias_detalle %}
-      <p class="text-sm text-zinc-500 py-6 text-center">Todavía no hay coincidencias hoy.</p>
+<!-- Saludo -->
+<div class="nx-saludo">
+  <div>
+    <p class="nx-saludo-eyebrow">Panel de control</p>
+    <h1>Hoy, {{ dias[ahora.weekday()] }} {{ ahora.day }} de {{ meses[ahora.month - 1] }}</h1>
+    <p class="nx-saludo-sub">
+      {% if coincidencias_hoy %}
+      <b>{{ coincidencias_hoy }}</b> placa{{ '' if coincidencias_hoy == 1 else 's' }} de la lista {{ 'apareció' if coincidencias_hoy == 1 else 'aparecieron' }} hoy.
       {% else %}
-      <div class="space-y-3">
-        {% for c in coincidencias_detalle %}
-        <div class="border border-zinc-800 rounded-lg p-3 flex flex-wrap gap-3 items-start">
-          <div class="flex gap-1 shrink-0">
-            {% if c.vehiculo %}<img src="{{ c.vehiculo }}" class="h-14 w-20 object-cover rounded border border-zinc-700" onerror="this.outerHTML='<div class=&quot;foto-vacia h-14 w-20&quot;>Foto del vehículo</div>'">
-            {% else %}<div class="foto-vacia h-14 w-20">Foto del vehículo</div>{% endif %}
-          </div>
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 mb-1">
-              {{ placa(c.placa, "chip") }}
-              <span class="badge-en-lista">En lista</span>
-            </div>
-            <p class="text-xs text-zinc-400">{{ c.motivo or 'Sin motivo registrado' }}</p>
-            <p class="text-[11px] text-zinc-600 mt-1">{{ c.recibido_en | fecha_co }} · {{ c.operador or '—' }}{% if c.lat and c.lng %} · <a href="https://maps.google.com/?q={{ c.lat }},{{ c.lng }}" target="_blank" class="underline">mapa</a>{% endif %}</p>
-          </div>
-          <div class="flex flex-col gap-1 shrink-0">
-            <a href="/vehiculos/{{ c.placa }}" class="btn-secondary btn-sm">Ver ficha</a>
-          </div>
+      Ninguna placa de la lista ha aparecido todavía hoy.
+      {% endif %}
+    </p>
+  </div>
+  <div class="nx-acciones">
+    <a href="/consulta" class="nx-btn-sec">Buscar placa</a>
+    {% if es_admin %}<a href="/vehiculos/carga-masiva" class="nx-btn-placa">Cargar lista del día</a>{% endif %}
+  </div>
+</div>
+
+<!-- Cifras -->
+<div class="nx-kpis">
+  <a href="/" class="nx-kpi es-destacado">
+    <div class="nx-kpi-cabeza">
+      <span class="nx-kpi-nombre">Placas en la lista</span>
+      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7h18v10H3zM7 12h.01M11 12h6"/></svg></span>
+    </div>
+    <span class="nx-kpi-cifra">{{ total_activos }}</span>
+    <span class="nx-kpi-pie">{{ total_carros_activos }} carro{{ '' if total_carros_activos == 1 else 's' }} · {{ total_motos_activas }} moto{{ '' if total_motos_activas == 1 else 's' }}</span>
+  </a>
+
+  <div class="nx-kpi">
+    <div class="nx-kpi-cabeza">
+      <span class="nx-kpi-nombre">Leídas hoy</span>
+      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4V8Zm8 9a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/></svg></span>
+    </div>
+    <span class="nx-kpi-cifra">{{ leidas_hoy }}</span>
+    <span class="nx-kpi-pie">Placas que leyó la cámara hoy</span>
+  </div>
+
+  <a href="#coincidencias" class="nx-kpi{{ ' es-alerta' if coincidencias_hoy else '' }}">
+    <div class="nx-kpi-cabeza">
+      <span class="nx-kpi-nombre">Coincidencias</span>
+      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 19h18L12 4Zm0 6v4m0 3h.01"/></svg></span>
+    </div>
+    <span class="nx-kpi-cifra">{{ coincidencias_hoy }}</span>
+    {% set pct_coinc = ((coincidencias_hoy * 100 / leidas_hoy) | round(1)) if leidas_hoy else 0 %}
+    <span class="nx-kpi-pie">{% if leidas_hoy %}{{ pct_coinc | string | replace('.', ',') }} % de las leídas{% else %}Sin lecturas hoy{% endif %}</span>
+  </a>
+
+  <div class="nx-kpi">
+    <div class="nx-kpi-cabeza">
+      <span class="nx-kpi-nombre">Teléfonos en línea</span>
+      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h2"/></svg></span>
+    </div>
+    <span class="nx-kpi-cifra">{{ n_en_linea }} <small>/ {{ n_autorizados }}</small></span>
+    <div class="nx-barra" role="img" aria-label="{{ n_en_linea }} de {{ n_autorizados }} teléfonos en línea">
+      <span style="width: {{ ((n_en_linea * 100 / n_autorizados) | round(0)) if n_autorizados else 0 }}%"></span>
+    </div>
+  </div>
+</div>
+
+<div class="nx-rejilla">
+
+  <!-- Coincidencias de hoy -->
+  <section class="nx-panel" id="coincidencias">
+    <div class="nx-panel-cabeza">
+      <h2>Coincidencias de hoy</h2>
+      {% if es_admin %}<a href="/nexcam" class="nx-enlace">Ver NEXCAM →</a>{% endif %}
+    </div>
+    {% if not coincidencias_detalle %}
+    <p class="nx-vacio">Todavía no hay coincidencias hoy.</p>
+    {% else %}
+    {% for c in coincidencias_detalle %}
+    <div class="nx-coincidencia">
+      {% if c.vehiculo %}<img src="{{ c.vehiculo }}" alt="Foto del vehículo {{ c.placa }}" loading="lazy" onerror="this.outerHTML='<div class=&quot;foto-vacia&quot;>Sin foto</div>'">
+      {% else %}<div class="foto-vacia">Sin foto</div>{% endif %}
+      <div class="nx-coincidencia-cuerpo">
+        <div class="flex items-center gap-2 flex-wrap">
+          {{ placa(c.placa, "chip") }}
+          <span class="badge-en-lista">En lista</span>
+        </div>
+        <p>{{ c.motivo or 'Sin motivo registrado' }}</p>
+        <p>{{ c.recibido_en | fecha_co }} · {{ c.operador or '—' }}{% if c.lat and c.lng %} · <a href="https://maps.google.com/?q={{ c.lat }},{{ c.lng }}" target="_blank" rel="noopener" class="underline">mapa</a>{% endif %}</p>
+      </div>
+      <a href="/vehiculos/{{ c.placa }}" class="nx-btn-sec">Ver ficha</a>
+    </div>
+    {% endfor %}
+    {% endif %}
+  </section>
+
+  <div>
+    <!-- Teléfonos -->
+    <section class="nx-panel">
+      <div class="nx-panel-cabeza">
+        <h2>Teléfonos</h2>
+        {% if es_admin %}<a href="/nexcam" class="nx-enlace">Administrar →</a>{% endif %}
+      </div>
+      {% if not telefonos %}
+      <p class="nx-vacio">Ningún teléfono registrado todavía.</p>
+      {% else %}
+      <div class="nx-lista-tel">
+        {% for t in telefonos %}
+        <div class="nx-tel">
+          <span class="nx-tel-nombre">
+            <span class="nx-tel-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h2"/></svg></span>
+            <span>{{ t.brand or '—' }} {{ t.model or '' }}</span>
+          </span>
+          {% if t.online %}<span class="badge-activa"><span class="punto h-1.5 w-1.5 rounded-full"></span> En línea</span>
+          {% elif not t.authorized %}<span class="badge-posible">Pendiente</span>
+          {% else %}<span class="badge-neutral">Sin conexión</span>{% endif %}
         </div>
         {% endfor %}
       </div>
       {% endif %}
     </section>
 
-    <!-- Derecha: cámaras + servicio CAMARA + lista del día -->
-    <div class="lg:col-span-1 space-y-6">
-      <section class="card">
-        <h2 class="text-sm font-semibold text-zinc-100 mb-3">Teléfonos</h2>
-        {% if not telefonos %}
-        <p class="text-sm text-zinc-500">Ningún teléfono registrado todavía.</p>
-        {% else %}
-        <div class="space-y-2">
-          {% for t in telefonos %}
-          <div class="flex items-center justify-between gap-2 text-sm">
-            <span class="text-zinc-300">{{ t.brand or '—' }} {{ t.model or '' }}</span>
-            {% if t.online %}<span class="badge-activa"><span class="punto h-1.5 w-1.5 rounded-full"></span> En línea</span>
-            {% elif not t.authorized %}<span class="badge-posible">Pendiente</span>
-            {% else %}<span class="badge-neutral">Sin conexión</span>{% endif %}
-          </div>
-          {% endfor %}
+    <!-- Servicio CAMARA -->
+    <section class="nx-panel">
+      <div class="nx-panel-cabeza"><h2>Servicio CAMARA</h2></div>
+      {% set rc_total = resumen_camara.activa + resumen_camara.en_alerta + resumen_camara.suspendida %}
+      <div class="nx-dona">
+        <svg class="nx-dona-grafico" viewBox="0 0 42 42" role="img"
+             aria-label="{{ resumen_camara.activa }} activas, {{ resumen_camara.en_alerta }} en alerta, {{ resumen_camara.suspendida }} suspendidas">
+          <circle cx="21" cy="21" r="15.915" fill="none" stroke="var(--nx-elevado)" stroke-width="6"/>
+          {% if rc_total %}
+          {% set p1 = resumen_camara.activa * 100 / rc_total %}
+          {% set p2 = resumen_camara.en_alerta * 100 / rc_total %}
+          {% set p3 = resumen_camara.suspendida * 100 / rc_total %}
+          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#22c55e" stroke-width="6" stroke-dasharray="{{ p1 }} {{ 100 - p1 }}" stroke-dashoffset="25"/>
+          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#f5c518" stroke-width="6" stroke-dasharray="{{ p2 }} {{ 100 - p2 }}" stroke-dashoffset="{{ 25 - p1 }}"/>
+          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#f87171" stroke-width="6" stroke-dasharray="{{ p3 }} {{ 100 - p3 }}" stroke-dashoffset="{{ 25 - p1 - p2 }}"/>
+          {% endif %}
+          <text x="21" y="23.5" text-anchor="middle" font-size="8" font-weight="700" fill="currentColor">{{ rc_total }}</text>
+        </svg>
+        <div class="nx-dona-leyenda">
+          <span><i style="background:#22c55e"></i>{{ resumen_camara.activa }} activa(s)</span>
+          <span><i style="background:#f5c518"></i>{{ resumen_camara.en_alerta }} en alerta</span>
+          <span><i style="background:#f87171"></i>{{ resumen_camara.suspendida }} suspendida(s)</span>
         </div>
-        {% endif %}
-      </section>
-
-      <section class="card">
-        <h2 class="text-sm font-semibold text-zinc-100 mb-3">Servicio CAMARA</h2>
-        <div class="flex flex-wrap gap-2 mb-2">
-          <span class="badge-activa">{{ resumen_camara.activa }} activa(s)</span>
-          <span class="badge-en-alerta">{{ resumen_camara.en_alerta }} en alerta</span>
-          <span class="badge-suspendida">{{ resumen_camara.suspendida }} suspendida(s)</span>
-        </div>
-        {% if resumen_camara.en_alerta > 0 %}
-        <p class="text-xs text-zinc-500">Hay Operador(es) cerca del corte de este período; revisa su ficha en Usuarios.</p>
-        {% endif %}
-      </section>
-
-      <section class="card">
-        <h2 class="text-sm font-semibold text-zinc-100 mb-2">Lista del día</h2>
-        <p class="text-xs text-zinc-500 mb-3">Pega aquí las placas de hoy (o ábrela directamente en Carga masiva).</p>
-        <a href="/vehiculos/carga-masiva" class="btn-primary w-full justify-center">Cargar lista del día</a>
-      </section>
-    </div>
-  </div>
-
-  <!-- Actividad reciente -->
-  <section class="card">
-    <div class="flex items-center justify-between mb-4">
-      <h2 class="text-sm font-semibold text-zinc-100">Actividad reciente</h2>
-      {% if usuario_actual.rol == 'Admin' %}
-      <a href="/auditoria" class="text-xs text-brand-400 hover:text-brand-300 transition">Ver todo el historial →</a>
+      </div>
+      {% if resumen_camara.en_alerta > 0 %}
+      <p class="text-xs text-zinc-500 mt-3">Hay Operador(es) cerca del corte de este período; revisa su ficha en Usuarios.</p>
       {% endif %}
-    </div>
-    <div class="overflow-x-auto -mx-5">
-      <table class="table-shell">
-        <thead>
-          <tr class="table-head-row">
-            <th class="table-head-cell">Fecha y hora</th>
-            <th class="table-head-cell">Usuario ID</th>
-            <th class="table-head-cell">Acción</th>
-            <th class="table-head-cell">Placa afectada</th>
-          </tr>
-        </thead>
-        <tbody class="table-body">
-          {% for log in logs_recientes %}
-          <tr class="table-row">
-            <td class="table-cell text-zinc-400 whitespace-nowrap">{{ log.fecha_hora | fecha_co }}</td>
-            <td class="table-cell">{{ log.usuario_id }}</td>
-            <td class="table-cell">
-              {% if log.accion == 'ALTA_PLACA' %}<span class="badge-success">Alta</span>
-              {% elif log.accion == 'BAJA_PLACA' %}<span class="badge-danger">Baja</span>
-              {% else %}<span class="badge-neutral">{{ log.accion }}</span>{% endif %}
-            </td>
-            <td class="table-cell font-mono tracking-wider text-zinc-300">{{ log.placa_afectada or '—' }}</td>
-          </tr>
-          {% else %}
-          <tr><td colspan="4" class="px-5 py-8 text-center text-zinc-500 text-sm">Todavía no hay actividad registrada.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
+    </section>
 
+    {% if es_admin %}
+    <!-- Lista del día -->
+    <section class="nx-panel">
+      <div class="nx-panel-cabeza"><h2>Lista del día</h2></div>
+      <p class="text-xs text-zinc-500 mb-3">Pega aquí las placas de hoy o súbelas desde un archivo.</p>
+      <a href="/vehiculos/carga-masiva" class="nx-btn-placa" style="width:100%; justify-content:center;">Cargar lista del día</a>
+    </section>
+    {% endif %}
+  </div>
 </div>
+
+<!-- Actividad reciente -->
+<section class="nx-panel">
+  <div class="nx-panel-cabeza">
+    <h2>Actividad reciente</h2>
+    {% if es_admin %}<a href="/auditoria" class="nx-enlace">Ver todo el historial →</a>{% endif %}
+  </div>
+  <div class="overflow-x-auto" style="margin: 0 -20px;">
+    <table class="table-shell">
+      <thead>
+        <tr class="table-head-row">
+          <th class="table-head-cell">Fecha y hora</th>
+          <th class="table-head-cell">Usuario ID</th>
+          <th class="table-head-cell">Acción</th>
+          <th class="table-head-cell">Placa afectada</th>
+        </tr>
+      </thead>
+      <tbody class="table-body">
+        {% for log in logs_recientes %}
+        <tr class="table-row">
+          <td class="table-cell text-zinc-400 whitespace-nowrap">{{ log.fecha_hora | fecha_co }}</td>
+          <td class="table-cell">{{ log.usuario_id }}</td>
+          <td class="table-cell">
+            {% if log.accion == 'ALTA_PLACA' %}<span class="badge-success">Alta</span>
+            {% elif log.accion == 'BAJA_PLACA' %}<span class="badge-danger">Baja</span>
+            {% else %}<span class="badge-neutral">{{ log.accion }}</span>{% endif %}
+          </td>
+          <td class="table-cell font-mono tracking-wider text-zinc-300">{{ log.placa_afectada or '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="px-5 py-8 text-center text-zinc-500 text-sm">Todavía no hay actividad registrada.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endblock %}
