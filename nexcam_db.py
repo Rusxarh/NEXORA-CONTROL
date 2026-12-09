@@ -562,8 +562,11 @@ _COLUMNAS_APP = """placa, observaciones, estado, fecha_ingreso, marca, linea, co
 _FROM_APP = f"FROM vehiculos WHERE tipo_vehiculo = 'carro' AND placa GLOB '{GLOB_PLACA_NEXCAM}'"
 
 # Grado Operativo -> días mínimos de antigüedad de la placa (mismos cortes
-# que camara.calcular_grado_placa: 0-14 -> 1, 15-29 -> 2, 30+ -> 3).
-_DIAS_MINIMOS_POR_GRADO = {1: 0, 2: 15, 3: 30}
+# que camara.calcular_grado_placa, Prompt 21c: 0-90 -> 1, 91-180 -> 2,
+# más de 180 -> 3).
+_DIAS_MINIMOS_POR_GRADO = {1: 0, 2: camara.GRADO_1_HASTA_DIAS + 1, 3: camara.GRADO_2_HASTA_DIAS + 1}
+# Placa SIN grado puesto a mano (sigue por tiempo).
+_SIN_GRADO_MANUAL = "COALESCE(grado_asignado, 0) NOT IN (1, 2, 3)"
 
 
 def _vehiculo_para_app(row) -> dict:
@@ -606,10 +609,11 @@ def _filtro_grado_sql(dias_minimos: Optional[int], hoy: Optional[datetime] = Non
     if dias_minimos == 0:
         return "1 = 1", []
     limite = ((hoy or datetime.now()).date() - timedelta(days=dias_minimos - 1)).isoformat()
-    # Prompt 21: o la placa ya tiene la antigüedad, o el Admin le asignó
-    # al cargarla un grado igual o mayor (camara.grado_efectivo).
+    # Prompt 21c (camara.grado_efectivo): si tiene grado puesto a mano,
+    # manda ese; si no, el de su tiempo en la lista.
     grado = _GRADO_POR_DIAS_MINIMOS.get(dias_minimos, 3)
-    return "(fecha_ingreso < ? OR COALESCE(grado_asignado, 1) >= ?)", [limite, grado]
+    return (f"((grado_asignado IN (1, 2, 3) AND grado_asignado >= ?) OR ({_SIN_GRADO_MANUAL} AND fecha_ingreso < ?))",
+            [grado, limite])
 
 
 _GRADO_POR_DIAS_MINIMOS = {dias: grado for grado, dias in _DIAS_MINIMOS_POR_GRADO.items()}
@@ -671,7 +675,7 @@ def _condicion_cambiadas_desde(since_ms: int, usuario: Optional[dict]) -> tuple:
         # contando días de calendario.
         primer_dia = ((desde_dt - timedelta(days=dias_minimos)).date() + timedelta(days=1)).isoformat()
         dia_tope = ((ahora_dt - timedelta(days=dias_minimos)).date() + timedelta(days=1)).isoformat()
-        condiciones.append("(estado = 'activo' AND fecha_ingreso >= ? AND fecha_ingreso < ?)")
+        condiciones.append(f"(estado = 'activo' AND {_SIN_GRADO_MANUAL} AND fecha_ingreso >= ? AND fecha_ingreso < ?)")
         params += [primer_dia, dia_tope]
 
     return f"({' OR '.join(condiciones)})", params

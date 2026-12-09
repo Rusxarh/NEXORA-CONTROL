@@ -916,9 +916,8 @@ def _migrar_grado_asignado():
     """
     Prompt 21: vehiculos.grado_asignado (INTEGER NULL, migración aditiva).
     Es el grado que el Admin elige al cargar placas ("Grado de las
-    placas"). El grado EFECTIVO de una placa es el mayor entre este y el
-    que da su antigüedad (camara.grado_efectivo): NULL o 1 deja todo
-    exactamente como antes. Agregar la columna no cambia ninguna fila ni
+    placas"). Prompt 21c: si hay grado asignado, manda ese (fijo); si es
+    NULL, la placa va por tiempo (camara.grado_efectivo). Agregar la columna no cambia ninguna fila ni
     su actualizado_en. Copia la base antes, solo la vez que se agrega.
     """
     with get_connection() as conn:
@@ -1386,10 +1385,17 @@ def listar_logs_de_placa(placa: str):
 VEHICULOS_POR_PAGINA = 100
 
 
-def _filtro_inventario(query: str = None, estado: str = None) -> tuple:
+def _filtro_inventario(query: str = None, estado: str = None, grado: int = None) -> tuple:
     if estado is not None and estado not in ESTADOS_VEHICULO:
         raise ValorInvalidoError(f"Estado inválido: {estado}")
     condiciones, params = [], []
+    if grado in (1, 2, 3):
+        # Prompt 21c: grado efectivo (a mano o por tiempo), ver camara.sql_grado_placa.
+        import camara
+
+        expresion, params_grado = camara.sql_grado_placa()
+        condiciones.append(f"{expresion} = ?")
+        params.extend([*params_grado, grado])
     if query:
         condiciones.append("UPPER(placa) LIKE ?")
         params.append(f"%{query.strip().upper()}%")
@@ -1400,7 +1406,7 @@ def _filtro_inventario(query: str = None, estado: str = None) -> tuple:
 
 
 def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICULOS_POR_PAGINA,
-                     desplazamiento: int = 0):
+                     desplazamiento: int = 0, grado: int = None):
     """
     Una PÁGINA del Inventario (Prompt 11 punto 3): búsqueda por placa
     (parcial, sin importar mayúsculas) y filtro por estado, más recientes
@@ -1408,21 +1414,21 @@ def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICU
     de una (7,8 s y ~100 MB de HTML). El total va aparte: contar_vehiculos.
     Solo las columnas que pinta la tabla.
     """
-    donde, params = _filtro_inventario(query, estado)
+    donde, params = _filtro_inventario(query, estado, grado)
     # Con búsqueda, "+fecha_ingreso" impide que SQLite recorra el índice de
     # fecha fila por fila buscando coincidencias (725 ms con "GCT"): filtra
     # primero y ordena solo lo que coincidió. Sin búsqueda, el índice
     # (estado, fecha_ingreso) da la página directo.
     orden = "+fecha_ingreso DESC, id DESC" if query else "fecha_ingreso DESC, id DESC"
-    sql = (f"SELECT placa, tipo_vehiculo, estado, marca, linea, fecha_ingreso, fecha_baja FROM vehiculos{donde}"
-           f" ORDER BY {orden} LIMIT ? OFFSET ?")
+    sql = (f"SELECT placa, tipo_vehiculo, estado, marca, linea, fecha_ingreso, fecha_baja, grado_asignado "
+           f"FROM vehiculos{donde} ORDER BY {orden} LIMIT ? OFFSET ?")
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(sql, [*params, int(limite), max(int(desplazamiento), 0)])]
 
 
-def contar_vehiculos(query: str = None, estado: str = None) -> int:
+def contar_vehiculos(query: str = None, estado: str = None, grado: int = None) -> int:
     """COUNT(*) en SQL con el mismo filtro que buscar_vehiculos."""
-    donde, params = _filtro_inventario(query, estado)
+    donde, params = _filtro_inventario(query, estado, grado)
     with get_connection() as conn:
         return conn.execute(f"SELECT COUNT(*) FROM vehiculos{donde}", params).fetchone()[0]
 
@@ -1444,7 +1450,7 @@ def buscar_vehiculos_vivo(q: str, estado: str = None, limite: int = 50):
 
     comodin = q.replace("%", "\\%").replace("_", "\\_")
     sql = """
-        SELECT placa, tipo_vehiculo, estado, marca, linea, fecha_ingreso, fecha_baja,
+        SELECT placa, tipo_vehiculo, estado, marca, linea, fecha_ingreso, fecha_baja, grado_asignado,
                (UPPER(placa) LIKE ? ESCAPE '\\') AS es_prefijo
         FROM vehiculos
         WHERE UPPER(placa) LIKE ? ESCAPE '\\'
@@ -1696,14 +1702,6 @@ def aplicar_operacion_masiva(placas: list, operacion: str, usuario_id: int = Non
 # Prompt 21: carga masiva unificada ("limpieza de placas" como Orion)
 # ---------------------------------------------------------------------------
 
-def _grado_por_antiguedad(fecha_ingreso) -> int:
-    import camara
-    try:
-        return camara.calcular_grado_placa(fecha_ingreso)
-    except Exception:
-        return 1
-
-
 def _fuentes_por_placa(conn, placas: list) -> dict:
     """placa -> {fuente: fecha más reciente} con lo último que se supo de
     cada placa por tipo de fuente: "RGM", "Rama Judicial"
@@ -1788,11 +1786,11 @@ def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = F
                 resultado["nuevas"].append(placa)
             elif fila["estado"] == "activo":
                 resultado["ya_activas"].append(placa)
-                por_edad = _grado_por_antiguedad(fila["fecha_ingreso"])
-                actual = max(por_edad, fila["grado_asignado"] or 1)
-                quedaria = camara.grado_efectivo(fila["fecha_ingreso"], grado)
-                if actual != quedaria:
-                    resultado["con_otro_grado"].append({"placa": placa, "grado_actual": actual, "grado_nuevo": quedaria})
+                # Prompt 21c: el grado elegido al cargar queda fijo; "otro
+                # grado" = el que tiene hoy (a mano o por tiempo) es distinto.
+                actual = camara.grado_efectivo(fila["fecha_ingreso"], fila["grado_asignado"])
+                if actual != grado:
+                    resultado["con_otro_grado"].append({"placa": placa, "grado_actual": actual, "grado_nuevo": grado})
             else:
                 resultado["de_baja"].append({
                     "placa": placa,
@@ -1807,7 +1805,8 @@ def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = F
 
 
 def asignar_grado(placas: list, grado) -> int:
-    """Pone grado_asignado (NULL si grado es None o 1: "como antes") en un
+    """Pone grado_asignado (Prompt 21c: el grado elegido a mano, 1 a 3,
+    queda FIJO; None lo quita y la placa vuelve a ir por tiempo) en un
     lote de hasta 900 placas, con actualizado_en = ahora para que NEXCAM
     lo reciba en la próxima sincronización. Nunca toca fecha_ingreso.
     Devuelve cuántas filas cambiaron."""
@@ -1815,7 +1814,7 @@ def asignar_grado(placas: list, grado) -> int:
         return 0
     if len(placas) > 900:
         raise ValorInvalidoError("Un lote de asignación de grado admite máximo 900 placas")
-    valor = grado if grado and grado > 1 else None
+    valor = grado if grado in (1, 2, 3) else None
     marcas = ",".join("?" * len(placas))
     with get_connection() as conn:
         return conn.execute(

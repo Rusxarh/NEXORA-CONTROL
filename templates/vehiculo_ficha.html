@@ -22,7 +22,7 @@
       {% if vehiculo.estado == 'activo' %}<span class="badge-en-lista">En lista{% if vehiculo.observaciones %} · {{ vehiculo.observaciones }}{% endif %}</span>
       {% else %}<span class="badge-neutral">Dada de baja</span>{% endif %}
       <span class="badge-neutral">Vista {{ avistamientos | length }} vez(ces)</span>
-      {% if grado_placa %}<span class="badge-neutral">Grado {{ grado_placa }}</span>{% endif %}
+      {% if grado_placa %}<span class="badge-neutral nx-grado-badge" title="Grado 1 = 0-90 días · Grado 2 = 91-180 · Grado 3 = más de 180">Grado {{ grado_placa }} · {{ grado_origen }}</span>{% endif %}
     </div>
   </div>
 

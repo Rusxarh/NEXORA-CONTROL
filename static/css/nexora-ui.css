@@ -750,3 +750,13 @@ body.nx-body .nx-cm-principal.nx-cm-peligro:hover:not(:disabled) { background: #
 .nx-db-aviso[hidden] { display: none; }
 .nx-db-razon { display: flex; flex-direction: column; gap: 6px; font-size: .82rem; color: var(--nx-text-muted); }
 .nx-cm-modal-botones button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- Prompt 21c: grado de cada placa ---------- */
+.nx-grado {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 22px; padding: 0 6px;
+  border-radius: 8px; font: 800 .76rem var(--nx-fuente); border: 1px solid var(--nx-border);
+}
+.nx-grado-1 { background: var(--nx-elevado); color: var(--nx-text); }
+.nx-grado-2 { background: var(--nx-primary-soft); color: var(--nx-primary); border-color: rgba(245, 197, 24, .4); }
+.nx-grado-3 { background: var(--nx-primary); color: #111; border-color: var(--nx-primary); }
+.nx-filtro-grado { width: auto; }

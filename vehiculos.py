@@ -94,19 +94,27 @@ def index(
     filtro: str = "todos",
     q: str = "",
     pagina: int = 1,
+    grado: str = "",
     mensaje: Optional[str] = None,
     tipo: str = "info",
 ):
+    import camara
+
     # "todos" no es un estado real de la tabla: solo activo/baja filtran en SQL.
     estado_filtro = filtro if filtro in db.ESTADOS_VEHICULO else None
     busqueda = q.strip() or None
+    grado_filtro = int(grado) if grado in ("1", "2", "3") else None
     # Prompt 11 punto 3: de a 100 por página, con el total contado aparte en SQL.
     por_pagina = db.VEHICULOS_POR_PAGINA
-    total = db.contar_vehiculos(query=busqueda, estado=estado_filtro)
+    total = db.contar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro)
     total_paginas = max((total + por_pagina - 1) // por_pagina, 1)
     pagina = min(max(pagina, 1), total_paginas)
-    vehiculos = db.buscar_vehiculos(query=busqueda, estado=estado_filtro,
+    vehiculos = db.buscar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro,
                                     limite=por_pagina, desplazamiento=(pagina - 1) * por_pagina)
+    # Prompt 21c: grado de cada placa (a mano o por tiempo).
+    for v in vehiculos:
+        v["grado"] = camara.grado_efectivo(v["fecha_ingreso"], v.get("grado_asignado"))
+        v["grado_origen"] = camara.origen_grado(v.get("grado_asignado"))
 
     return templates.TemplateResponse(
         request,
@@ -121,6 +129,7 @@ def index(
             "hasta_fila": (pagina - 1) * por_pagina + len(vehiculos),
             "filtro": filtro,
             "q": q,
+            "grado": str(grado_filtro or ""),
             "tipos_vehiculo": db.TIPOS_VEHICULO,
             "usuario_actual": usuario_actual,
             "mensaje": mensaje,
@@ -147,6 +156,7 @@ def vehiculos_buscar_vivo(
     de cada fila se reconstruye en el navegador (index.html) con el mismo
     formato de fecha que ya usa toda la web (templates.fecha_co).
     """
+    import camara
     from templates import fecha_co
 
     estado_filtro = filtro if filtro in db.ESTADOS_VEHICULO else None
@@ -159,6 +169,8 @@ def vehiculos_buscar_vivo(
             "vehiculo": ((v["marca"] or "") + " " + (v["linea"] or "")).strip().title() or None,
             "fecha_ingreso": fecha_co(v["fecha_ingreso"]),
             "fecha_baja": fecha_co(v["fecha_baja"]),
+            "grado": camara.grado_efectivo(v["fecha_ingreso"], v.get("grado_asignado")),
+            "grado_manual": camara.grado_asignado_valido(v.get("grado_asignado")) is not None,
         }
         for v in coincidencias
     ]
@@ -743,6 +755,7 @@ def vehiculo_ficha_vista(
     placa_normalizada = placa.strip().upper()
     vehiculo = db.obtener_ficha_vehiculo(placa_normalizada)
     grado_placa = camara.grado_efectivo(vehiculo["fecha_ingreso"], vehiculo.get("grado_asignado")) if vehiculo else None
+    grado_origen = camara.origen_grado(vehiculo.get("grado_asignado")) if vehiculo else None
     vistas = nexcam_db.vistas_de([placa_normalizada]).get(placa_normalizada)
     snapshot_rgm = db.obtener_ultimo_snapshot_por_fuente(placa_normalizada, "RGM")
     snapshot_judicial = db.obtener_ultimo_snapshot_por_fuente(placa_normalizada, "JUDICIAL")
@@ -757,6 +770,7 @@ def vehiculo_ficha_vista(
             "placa": placa_normalizada,
             "vehiculo": vehiculo,
             "grado_placa": grado_placa,
+            "grado_origen": grado_origen,
             "avistamientos": (vistas or {}).get("vistas", []),
             "snapshot_rgm": snapshot_rgm,
             "rgm_datos": _datos_rgm_para_ficha(snapshot_rgm),

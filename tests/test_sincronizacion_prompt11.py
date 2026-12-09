@@ -195,7 +195,7 @@ def test_cruce_de_umbral_a_medianoche_llega_al_operador(cliente, monkeypatch):
     oper = _operador("Grado 2")
     db.insertar_placa("CRU001", "carro", admin["id"])
     with db.get_connection() as conn:
-        conn.execute("UPDATE vehiculos SET fecha_ingreso = '2026-11-01 15:00:00' WHERE placa = 'CRU001'")
+        conn.execute("UPDATE vehiculos SET fecha_ingreso = '2026-08-17 15:00:00' WHERE placa = 'CRU001'")
     _envejecer_todo()
 
     class Reloj(datetime):
@@ -206,7 +206,7 @@ def test_cruce_de_umbral_a_medianoche_llega_al_operador(cliente, monkeypatch):
             return cls.actual
 
     monkeypatch.setattr(nexcam_db, "datetime", Reloj)
-    # 15/11 23:59 -> 16/11 00:01: a medianoche cumplió 15 días de calendario.
+    # 15/11 23:59 -> 16/11 00:01: a medianoche cumplió 91 días de calendario (Prompt 21c).
     assert "CRU001" in _placas(nexcam_db.placas_cambiadas_desde(_ms(datetime(2026, 11, 15, 23, 59)), oper))
     # 16/11 00:00:30 -> 00:01: el cruce ya pasó, no se repite.
     assert "CRU001" not in _placas(nexcam_db.placas_cambiadas_desde(_ms(datetime(2026, 11, 16, 0, 0, 30)), oper))

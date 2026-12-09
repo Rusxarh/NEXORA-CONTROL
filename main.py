@@ -24,6 +24,7 @@ from starlette.status import HTTP_303_SEE_OTHER
 import auditoria
 import database as db
 import gestion_masiva
+import grados
 import nexcam_api
 import nexcam_db
 import nexcam_telegram
@@ -92,6 +93,10 @@ rgm_cola.arrancar_hilo_judicial_directo()
 # ni heartbeat por más de 3 min), sin depender de que algo más vuelva a
 # pedir trabajo de la cola (ver rgm_cola.py).
 rgm_cola.arrancar_hilo_vigilante_colgados()
+
+# Prompt 21c: cada medianoche (Bogotá) marca las placas que cambian de grado
+# por tiempo, para que le lleguen al operador que ahora las puede ver.
+grados.arrancar_hilo_medianoche()
 
 
 # ---------------------------------------------------------------------------

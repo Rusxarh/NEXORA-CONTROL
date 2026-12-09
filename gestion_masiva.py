@@ -760,8 +760,8 @@ def ejecutar_carga_masiva(placas: list, grado: int, usuario_id: int, reactivar=(
         resumen["ya_existian"].extend(p for p in parcial["actualizadas"] + parcial["sin_cambios"] if p not in ya_reactivadas)
         resumen["reactivadas"].extend(reactivadas)
         resumen["omitidas"].extend([p for p in lote if p in omitir] + parcial["invalidas"] + parcial["de_baja_no_tocadas"])
-        if grado > 1:
-            db.asignar_grado(parcial["insertadas"] + reactivadas, grado)
+        # Prompt 21c: el grado elegido queda fijo en las nuevas y reactivadas.
+        db.asignar_grado(parcial["insertadas"] + reactivadas, grado)
         if actualizar_grado and clasificadas["con_otro_grado"]:
             resumen["grado_actualizado"] += db.asignar_grado([c["placa"] for c in clasificadas["con_otro_grado"]], grado)
         procesadas += len(lote)

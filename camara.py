@@ -31,6 +31,11 @@ import database as db
 
 GRADO_A_NUMERO = {"Grado 1": 1, "Grado 2": 2, "Grado 3": 3}
 
+# Prompt 21c: grado de una placa por tiempo en la lista (días desde
+# fecha_ingreso). Grado 1 = 0-90 · Grado 2 = 91-180 · Grado 3 = más de 180.
+GRADO_1_HASTA_DIAS = 90
+GRADO_2_HASTA_DIAS = 180
+
 
 # ---------------------------------------------------------------------------
 # Grado Operativo vs. antigüedad de placa
@@ -47,45 +52,65 @@ def _a_fecha(valor) -> date:
 
 def calcular_grado_placa(fecha_ingreso, ahora: Optional[datetime] = None) -> int:
     """
-    Clasifica la antigüedad de una placa (Etapa 4.6 §12), SIN modificarla
-    ni guardar nada: 0-14 días -> 1, 15-29 días -> 2, 30+ días -> 3.
+    Grado de una placa POR TIEMPO en la lista (Prompt 21c, reemplaza los
+    cortes 15/30 de la Etapa 4.6), SIN modificarla ni guardar nada:
+    0-90 días -> 1, 91-180 días -> 2, más de 180 días -> 3. Días de
+    calendario (fecha de hoy menos fecha de ingreso).
     """
     ahora_fecha = (ahora or datetime.now()).date()
     antiguedad_dias = (ahora_fecha - _a_fecha(fecha_ingreso)).days
-    if antiguedad_dias >= 30:
+    if antiguedad_dias > GRADO_2_HASTA_DIAS:
         return 3
-    if antiguedad_dias >= 15:
+    if antiguedad_dias > GRADO_1_HASTA_DIAS:
         return 2
     return 1
 
 
+def grado_asignado_valido(grado_asignado) -> Optional[int]:
+    try:
+        numero = int(grado_asignado)
+    except (TypeError, ValueError):
+        return None
+    return numero if numero in (1, 2, 3) else None
+
+
 def grado_efectivo(fecha_ingreso, grado_asignado=None, ahora: Optional[datetime] = None) -> int:
     """
-    Prompt 21: grado con el que trabaja una placa = el MAYOR entre el de
-    su antigüedad y el que el Admin le asignó al cargarla
-    (vehiculos.grado_asignado). Sin grado asignado (o con 1) es
-    exactamente calcular_grado_placa, como antes. Asignar un grado nunca
-    "rejuvenece" una placa: solo puede adelantarla.
+    Prompt 21c: si la placa tiene grado asignado a mano (al cargarla, en
+    vehiculos.grado_asignado), MANDA ese y queda fijo; si no, el de su
+    tiempo en la lista (calcular_grado_placa).
     """
-    por_edad = calcular_grado_placa(fecha_ingreso, ahora)
-    try:
-        asignado = int(grado_asignado or 1)
-    except (TypeError, ValueError):
-        asignado = 1
-    return max(por_edad, min(max(asignado, 1), 3))
+    manual = grado_asignado_valido(grado_asignado)
+    return manual if manual is not None else calcular_grado_placa(fecha_ingreso, ahora)
+
+
+def origen_grado(grado_asignado) -> str:
+    """Texto para la ficha: "asignado a mano" o "por tiempo"."""
+    return "asignado a mano" if grado_asignado_valido(grado_asignado) is not None else "por tiempo"
 
 
 def operador_puede_trabajar_placa(grado_operativo: str, fecha_ingreso_placa, ahora: Optional[datetime] = None,
                                   grado_asignado=None) -> bool:
     """
-    El Grado Operativo del Operador es su nivel MÍNIMO de antigüedad
-    permitido, no un valor exacto (Etapa 4.6 §13): Grado 1 ve toda placa,
-    Grado 2 placas de 15+ días, Grado 3 placas de 30+ días. Nunca toca la
-    placa: solo calcula su antigüedad al vuelo.
+    El Grado Operativo del Operador es el grado MÍNIMO de placa que ve
+    (Prompt 21c): Grado 1 ve las de grado 1, 2 y 3 (todas); Grado 2 ve
+    las de grado 2 y 3; Grado 3 solo las de grado 3. Nunca toca la placa.
     """
     if grado_operativo not in GRADO_A_NUMERO:
         return False
     return GRADO_A_NUMERO[grado_operativo] <= grado_efectivo(fecha_ingreso_placa, grado_asignado, ahora)
+
+
+def sql_grado_placa(hoy: Optional[date] = None) -> tuple:
+    """(expresión SQL, parámetros) con el grado efectivo de cada fila de
+    vehiculos -- la misma regla que grado_efectivo, para listar y filtrar
+    en SQL (Vehículos, Gestión masiva, conteos)."""
+    hoy = hoy or date.today()
+    corte_2 = (hoy - timedelta(days=GRADO_1_HASTA_DIAS)).isoformat()   # <  -> más de 90 días
+    corte_3 = (hoy - timedelta(days=GRADO_2_HASTA_DIAS)).isoformat()   # <  -> más de 180 días
+    return ("(CASE WHEN grado_asignado IN (1, 2, 3) THEN grado_asignado "
+            "WHEN date(fecha_ingreso) < ? THEN 3 WHEN date(fecha_ingreso) < ? THEN 2 ELSE 1 END)",
+            [corte_3, corte_2])
 
 
 # ---------------------------------------------------------------------------

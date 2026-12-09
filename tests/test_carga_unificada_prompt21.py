@@ -228,10 +228,11 @@ def test_grado_asignado_llega_al_operador_de_ese_grado(cliente):
     assert nexcam_db.contar_placas_para_app(0, grado3) == len(placas_g3)
 
 
-def test_grado_efectivo_nunca_baja_por_debajo_de_la_antiguedad():
+def test_grado_manual_manda_sobre_el_tiempo():
+    # Prompt 21c reemplaza "el mayor entre asignado y antigüedad".
     viejo = "2020-01-01 00:00:00"
     assert camara.grado_efectivo(viejo, None) == 3
-    assert camara.grado_efectivo(viejo, 1) == 3
+    assert camara.grado_efectivo(viejo, 1) == 1
     hoy = time.strftime("%Y-%m-%d %H:%M:%S")
     assert camara.grado_efectivo(hoy, None) == 1
     assert camara.grado_efectivo(hoy, 2) == 2

@@ -71,6 +71,10 @@
           autocomplete="off"
           class="input-field w-36 font-mono text-xs py-1.5"
         >
+        <select name="grado" class="input-field text-xs py-1.5 nx-filtro-grado" onchange="this.form.submit()" aria-label="Grado">
+          <option value="">Todos los grados</option>
+          {% for g in ('1', '2', '3') %}<option value="{{ g }}" {{ 'selected' if grado == g }}>Grado {{ g }}</option>{% endfor %}
+        </select>
         <button type="submit" class="btn-secondary btn-sm">Buscar</button>
         {% if q %}
         <a href="/?filtro={{ filtro }}" class="text-xs text-zinc-500 hover:text-zinc-300 transition">Limpiar</a>
@@ -78,11 +82,11 @@
       </form>
 
       <div class="flex gap-1 text-xs">
-        <a href="/?filtro=todos{{ '&q=' + (q | urlencode) if q else '' }}"
+        <a href="/?filtro=todos{{ '&q=' + (q | urlencode) if q else '' }}{{ '&grado=' + grado if grado else '' }}"
            class="px-2.5 py-1 rounded-md {{ 'bg-brand-600 text-white' if filtro == 'todos' else 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700' }}">Todos</a>
-        <a href="/?filtro=activo{{ '&q=' + (q | urlencode) if q else '' }}"
+        <a href="/?filtro=activo{{ '&q=' + (q | urlencode) if q else '' }}{{ '&grado=' + grado if grado else '' }}"
            class="px-2.5 py-1 rounded-md {{ 'bg-brand-600 text-white' if filtro == 'activo' else 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700' }}">Activos</a>
-        <a href="/?filtro=baja{{ '&q=' + (q | urlencode) if q else '' }}"
+        <a href="/?filtro=baja{{ '&q=' + (q | urlencode) if q else '' }}{{ '&grado=' + grado if grado else '' }}"
            class="px-2.5 py-1 rounded-md {{ 'bg-brand-600 text-white' if filtro == 'baja' else 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700' }}">Dados de baja</a>
       </div>
     </div>
@@ -95,6 +99,7 @@
             <th class="table-head-cell whitespace-nowrap">Tipo</th>
             <th class="table-head-cell">Vehículo</th>
             <th class="table-head-cell whitespace-nowrap">Estado</th>
+            <th class="table-head-cell whitespace-nowrap">Grado</th>
             <th class="table-head-cell whitespace-nowrap">Fecha ingreso</th>
             <th class="table-head-cell whitespace-nowrap">Fecha de baja</th>
             <th class="table-head-cell text-right whitespace-nowrap">Acciones</th>
@@ -117,6 +122,7 @@
               </span>
               {% endif %}
             </td>
+            <td class="table-cell whitespace-nowrap"><span class="nx-grado nx-grado-{{ v.grado }}" title="{{ v.grado_origen }}">{{ v.grado }}{% if v.grado_origen == 'asignado a mano' %} ✋{% endif %}</span></td>
             <td class="table-cell text-zinc-400 whitespace-nowrap col-fecha">{{ v.fecha_ingreso | fecha_co }}</td>
             <td class="table-cell text-zinc-400 whitespace-nowrap col-fecha">{{ v.fecha_baja | fecha_co }}</td>
             <td class="table-cell text-right whitespace-nowrap">
@@ -125,7 +131,7 @@
           </tr>
           {% else %}
           <tr>
-            <td colspan="7" class="px-5 py-8 text-center text-zinc-500 text-sm">
+            <td colspan="8" class="px-5 py-8 text-center text-zinc-500 text-sm">
               {% if q %}
               No se encontró ninguna placa que coincida con "{{ q }}".
               {% else %}
@@ -139,7 +145,7 @@
     </div>
 
     {# Prompt 11 punto 3: de a 100 por página (antes se pintaban las 108.700 de una). #}
-    {% set extra = ('&filtro=' ~ filtro) ~ (('&q=' ~ (q | urlencode)) if q else '') %}
+    {% set extra = ('&filtro=' ~ filtro) ~ (('&q=' ~ (q | urlencode)) if q else '') ~ (('&grado=' ~ grado) if grado else '') %}
     <div class="flex flex-wrap items-center justify-between gap-3 mt-4 text-xs text-zinc-400" id="paginacionVehiculos">
       <span>
         {% if total_vehiculos %}
@@ -197,7 +203,7 @@
 
     function pintarFilas(items) {
       if (!items || items.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" class="px-5 py-8 text-center text-zinc-500 text-sm">' +
+        tbody.innerHTML = '<tr><td colspan="8" class="px-5 py-8 text-center text-zinc-500 text-sm">' +
           'No se encontró ninguna placa que coincida con "' + escapar(input.value.trim()) + '".</td></tr>';
         return;
       }
@@ -211,6 +217,7 @@
           '<td class="table-cell text-zinc-300 capitalize whitespace-nowrap">' + escapar(v.tipo_vehiculo) + '</td>' +
           '<td class="table-cell text-zinc-300 col-vehiculo">' + escapar(v.vehiculo || '—') + '</td>' +
           '<td class="table-cell whitespace-nowrap">' + badge + '</td>' +
+          '<td class="table-cell whitespace-nowrap"><span class="nx-grado nx-grado-' + Number(v.grado) + '">' + Number(v.grado) + (v.grado_manual ? ' ✋' : '') + '</span></td>' +
           '<td class="table-cell text-zinc-400 whitespace-nowrap col-fecha">' + escapar(v.fecha_ingreso) + '</td>' +
           '<td class="table-cell text-zinc-400 whitespace-nowrap col-fecha">' + escapar(v.fecha_baja) + '</td>' +
           '<td class="table-cell text-right whitespace-nowrap"><a href="/vehiculos/' + encodeURIComponent(v.placa) + '" class="btn-secondary btn-sm">Ficha</a></td>' +

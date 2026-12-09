@@ -237,7 +237,7 @@ def test_sync_completa_filtra_por_grado_operativo(cliente):
     oper = _crear_usuario("Oper Grado2", "Operador", "oper.grado2", grado="Grado 2")
 
     _crear_placa("ABC123", admin["id"], dias_antiguedad=0)   # Grado 1 (recién ingresada)
-    _crear_placa("XYZ999", admin["id"], dias_antiguedad=20)  # Grado 2 (15-29 días)
+    _crear_placa("XYZ999", admin["id"], dias_antiguedad=100)  # Grado 2 (91-180 días, Prompt 21c)
 
     usuario_admin = db.obtener_usuario_por_id(admin["id"])
     usuario_oper = db.obtener_usuario_por_id(oper["id"])
@@ -254,18 +254,18 @@ def test_sync_incremental_detecta_cambio_y_cruce_de_grado(cliente):
     oper = _crear_usuario("Oper Grado2b", "Operador", "oper.grado2b", grado="Grado 2")
     usuario_oper = db.obtener_usuario_por_id(oper["id"])
 
-    # Placa con 14 días: todavía Grado 1, el Operador Grado 2 no la ve.
-    _crear_placa("AAA111", admin["id"], dias_antiguedad=14)
+    # Placa con 90 días: todavía Grado 1 (Prompt 21c), el Operador Grado 2 no la ve.
+    _crear_placa("AAA111", admin["id"], dias_antiguedad=90)
     desde_ms = int(datetime.now().timestamp() * 1000)
 
     cambiadas_antes = {p["placa"] for p in nexcam_db.placas_cambiadas_desde(desde_ms - 1000, usuario_oper)}
-    assert "AAA111" not in cambiadas_antes  # todavía no cruzó el umbral de 15 días
+    assert "AAA111" not in cambiadas_antes  # todavía no cruzó el umbral de 91 días
 
-    # Retrocede la fila 1 día más (simula que pasó el tiempo y ya tiene 15 días):
+    # Retrocede la fila 1 día más (simula que pasó el tiempo y ya tiene 91 días):
     # cruza a Grado 2, el Operador Grado 2 ahora SÍ debería verla aunque la fila
     # en sí no haya cambiado ningún valor.
     with db.get_connection() as conn:
-        nueva = (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d %H:%M:%S")
+        nueva = (datetime.now() - timedelta(days=91)).strftime("%Y-%m-%d %H:%M:%S")
         conn.execute("UPDATE vehiculos SET fecha_ingreso = ? WHERE placa = 'AAA111'", (nueva,))
 
     cambiadas_despues = {p["placa"] for p in nexcam_db.placas_cambiadas_desde(desde_ms - 1000, usuario_oper)}
