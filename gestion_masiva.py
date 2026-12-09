@@ -262,6 +262,7 @@ def gestion_masiva_vista(
 
     f = _filtros_de(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
     conteos = estudio_masivo.contar(f)
+    barrido = estudio_masivo.barrido_por_anio()
     activo = estudio_masivo.estudio_activo()
     aviso_fin = estudio_masivo.terminado_sin_ver()
     if aviso_fin:
@@ -273,8 +274,8 @@ def gestion_masiva_vista(
             "request": request,
             "usuario_actual": usuario_actual,
             "periodos": {"toda": "📚 Toda la base", **PERIODOS},
-            "anios": estudio_masivo.anios_disponibles(),
-            "barrido_anios": estudio_masivo.barrido_por_anio(),
+            "anios": [b["anio"] for b in barrido if b["anio"]],
+            "barrido_anios": barrido,
             "tarjetas": estudio_masivo.TARJETAS,
             "filtros_lista": estudio_masivo.FILTROS_LISTA,
             "alcances": estudio_masivo.ALCANCES,
