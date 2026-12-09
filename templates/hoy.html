@@ -1,6 +1,11 @@
 {% extends "base.html" %}
-{% from "_macros.html" import placa %}
 {% block titulo %}Inicio · NEXORA{% endblock %}
+
+{% macro placa_co(p) -%}
+<span class="nx-placa-co">{{ (p[:3] ~ ' ' ~ p[3:]) if p and p|length == 6 else (p or '—') }}</span>
+{%- endmacro %}
+
+{% macro miles(n) -%}{{ '{:,}'.format(n or 0).replace(',', '.') }}{%- endmacro %}
 
 {% block contenido %}
 {% set dias = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo'] %}
@@ -9,9 +14,13 @@
 {% set n_autorizados = autorizados | length %}
 {% set n_en_linea = telefonos_en_linea | length %}
 {% set es_admin = usuario_actual.rol == 'Admin' %}
+{% set ini = nx_inicio() %}
+{% set co = ini.coincidencias %}
+{% set es = ini.estudio %}
+{% set ac = ini.actividad %}
 
 <!-- Saludo -->
-<div class="nx-saludo">
+<div class="nx-saludo" data-entrada>
   <div>
     <p class="nx-saludo-eyebrow">Panel de control</p>
     <h1>Hoy, {{ dias[ahora.weekday()] }} {{ ahora.day }} de {{ meses[ahora.month - 1] }}</h1>
@@ -31,145 +40,234 @@
 
 <!-- Cifras -->
 <div class="nx-kpis">
-  <a href="/" class="nx-kpi es-destacado">
+  <a href="/" class="nx-kpi" data-entrada>
     <div class="nx-kpi-cabeza">
       <span class="nx-kpi-nombre">Placas en la lista</span>
       <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7h18v10H3zM7 12h.01M11 12h6"/></svg></span>
     </div>
-    <span class="nx-kpi-cifra">{{ total_activos }}</span>
-    <span class="nx-kpi-pie">{{ total_carros_activos }} carro{{ '' if total_carros_activos == 1 else 's' }} · {{ total_motos_activas }} moto{{ '' if total_motos_activas == 1 else 's' }}</span>
+    <span class="nx-kpi-cifra" data-cuenta="{{ total_activos }}" data-miles>{{ miles(total_activos) }}</span>
+    <span class="nx-kpi-pie">{{ miles(total_carros_activos) }} carro{{ '' if total_carros_activos == 1 else 's' }} · {{ miles(total_motos_activas) }} moto{{ '' if total_motos_activas == 1 else 's' }}</span>
   </a>
 
-  <div class="nx-kpi">
+  <div class="nx-kpi" data-entrada>
     <div class="nx-kpi-cabeza">
       <span class="nx-kpi-nombre">Leídas hoy</span>
       <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4V8Zm8 9a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/></svg></span>
     </div>
-    <span class="nx-kpi-cifra">{{ leidas_hoy }}</span>
+    <span class="nx-kpi-cifra" data-cuenta="{{ leidas_hoy }}" data-miles>{{ miles(leidas_hoy) }}</span>
     <span class="nx-kpi-pie">Placas que leyó la cámara hoy</span>
   </div>
 
-  <a href="#coincidencias" class="nx-kpi{{ ' es-alerta' if coincidencias_hoy else '' }}">
-    <div class="nx-kpi-cabeza">
-      <span class="nx-kpi-nombre">Coincidencias</span>
-      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 19h18L12 4Zm0 6v4m0 3h.01"/></svg></span>
-    </div>
-    <span class="nx-kpi-cifra">{{ coincidencias_hoy }}</span>
-    {% set pct_coinc = ((coincidencias_hoy * 100 / leidas_hoy) | round(1)) if leidas_hoy else 0 %}
-    <span class="nx-kpi-pie">{% if leidas_hoy %}{{ pct_coinc | string | replace('.', ',') }} % de las leídas{% else %}Sin lecturas hoy{% endif %}</span>
-  </a>
-
-  <div class="nx-kpi">
+  <div class="nx-kpi" data-entrada>
     <div class="nx-kpi-cabeza">
       <span class="nx-kpi-nombre">Teléfonos en línea</span>
       <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h2"/></svg></span>
     </div>
-    <span class="nx-kpi-cifra">{{ n_en_linea }} <small>/ {{ n_autorizados }}</small></span>
+    <span class="nx-kpi-cifra"><span data-cuenta="{{ n_en_linea }}">{{ n_en_linea }}</span> <small>/ {{ n_autorizados }}</small></span>
     <div class="nx-barra" role="img" aria-label="{{ n_en_linea }} de {{ n_autorizados }} teléfonos en línea">
-      <span style="width: {{ ((n_en_linea * 100 / n_autorizados) | round(0)) if n_autorizados else 0 }}%"></span>
+      <span data-crece="x" style="width: {{ ((n_en_linea * 100 / n_autorizados) | round(0)) if n_autorizados else 0 }}%"></span>
     </div>
   </div>
+
+  <a href="{{ '/usuarios' if es_admin else '#' }}" class="nx-kpi" data-entrada>
+    <div class="nx-kpi-cabeza">
+      <span class="nx-kpi-nombre">Usuarios activos</span>
+      <span class="nx-kpi-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6 9a6 6 0 0 1 12 0m1-9a3 3 0 1 0 0-6m2 15h3a5 5 0 0 0-4-4.9"/></svg></span>
+    </div>
+    <span class="nx-kpi-cifra"><span data-cuenta="{{ total_usuarios_activos }}">{{ total_usuarios_activos }}</span> <small>/ {{ total_usuarios }}</small></span>
+    <span class="nx-kpi-pie">Con acceso a NEXORA</span>
+  </a>
 </div>
 
+<!-- Fila 1: (a) Estado de la base · (b) Coincidencias NEXCAM -->
 <div class="nx-rejilla">
-
-  <!-- Coincidencias de hoy -->
-  <section class="nx-panel" id="coincidencias">
+  <section class="nx-panel" data-entrada aria-labelledby="t-estado-base">
     <div class="nx-panel-cabeza">
-      <h2>Coincidencias de hoy</h2>
-      {% if es_admin %}<a href="/nexcam" class="nx-enlace">Ver NEXCAM →</a>{% endif %}
+      <h2 id="t-estado-base">Estado de la base</h2>
+      <span class="nx-leyenda-mini">
+        <span><i class="es-listo"></i>Listo</span><span><i class="es-curso"></i>En curso</span><span><i class="es-pendiente"></i>Pendiente</span>
+      </span>
     </div>
-    {% if not coincidencias_detalle %}
-    <p class="nx-vacio">Todavía no hay coincidencias hoy.</p>
-    {% else %}
-    {% for c in coincidencias_detalle %}
-    <div class="nx-coincidencia">
-      {% if c.vehiculo %}<img src="{{ c.vehiculo }}" alt="Foto del vehículo {{ c.placa }}" loading="lazy" onerror="this.outerHTML='<div class=&quot;foto-vacia&quot;>Sin foto</div>'">
-      {% else %}<div class="foto-vacia">Sin foto</div>{% endif %}
-      <div class="nx-coincidencia-cuerpo">
-        <div class="flex items-center gap-2 flex-wrap">
-          {{ placa(c.placa, "chip") }}
-          <span class="badge-en-lista">En lista</span>
-        </div>
-        <p>{{ c.motivo or 'Sin motivo registrado' }}</p>
-        <p>{{ c.recibido_en | fecha_co }} · {{ c.operador or '—' }}{% if c.lat and c.lng %} · <a href="https://maps.google.com/?q={{ c.lat }},{{ c.lng }}" target="_blank" rel="noopener" class="underline">mapa</a>{% endif %}</p>
+    {% for fila in ini.estado_base %}
+    <div class="nx-fila-estado">
+      <div class="nx-fila-estado-total">
+        <span class="nx-fila-estado-n" data-cuenta="{{ fila.total }}" data-miles>{{ miles(fila.total) }}</span>
+        <span class="nx-fila-estado-nombre">{{ fila.nombre }}</span>
       </div>
-      <a href="/vehiculos/{{ c.placa }}" class="nx-btn-sec">Ver ficha</a>
+      <div class="nx-segbar" role="img"
+           aria-label="{{ fila.nombre }}: {% for s in fila.segmentos %}{{ s.etiqueta }} {{ s.n }}{{ ', ' if not loop.last }}{% endfor %}">
+        {% if fila.total %}
+          {% for s in fila.segmentos if s.n %}
+          <span class="nx-segbar-parte es-{{ s.tipo }}" style="flex-grow: {{ s.pct }};" title="{{ s.etiqueta }}: {{ miles(s.n) }}" data-crece="x">
+            <b>{{ miles(s.n) }}</b><small>{{ s.etiqueta }}</small>
+          </span>
+          {% endfor %}
+        {% else %}
+          <span class="nx-segbar-parte es-pendiente es-vacia"><b>0</b><small>Sin datos</small></span>
+        {% endif %}
+      </div>
+      {% if es_admin or fila.href in ['/', '/consulta'] %}
+      <a href="{{ fila.href }}" class="nx-circulo" aria-label="Abrir {{ fila.nombre }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>
+      </a>
+      {% endif %}
     </div>
+    {% else %}
+    <p class="nx-vacio">No se pudo leer el estado de la base.</p>
     {% endfor %}
+  </section>
+
+  <section class="nx-destacada" data-entrada aria-labelledby="t-coinc">
+    <div class="nx-panel-cabeza">
+      <h2 id="t-coinc">Coincidencias NEXCAM</h2>
+      <span class="nx-destacada-icono" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 19h18L12 4Zm0 6v4m0 3h.01"/></svg></span>
+    </div>
+    <p class="nx-destacada-n" data-cuenta="{{ co.total }}" data-miles>{{ miles(co.total) }}</p>
+    <p class="nx-destacada-sub">placas de la lista vistas por la cámara (histórico)</p>
+    <div class="nx-destacada-subs">
+      <div><span>Hoy</span><b data-cuenta="{{ co.hoy }}">{{ co.hoy }}</b></div>
+      <div><span>Esta semana</span><b data-cuenta="{{ co.semana }}">{{ co.semana }}</b></div>
+    </div>
+    <a href="{{ '/gestion-masiva' if es_admin else '/' }}" class="nx-etiqueta-oscura">
+      ⚠ {{ miles(co.viejas) }} placa{{ '' if co.viejas == 1 else 's' }} con más de 3 meses: revisar vigencia
+    </a>
+  </section>
+</div>
+
+<!-- Fila 2: (d) Actividad · (c) Estudio masivo -->
+<div class="nx-rejilla">
+  <section class="nx-panel" data-entrada aria-labelledby="t-actividad">
+    <div class="nx-panel-cabeza nx-panel-cabeza-wrap">
+      <div>
+        <h2 id="t-actividad">Actividad</h2>
+        <p class="nx-panel-sub" id="actividad-resumen">{{ miles(ac.total) }} lecturas · {{ ac.total_coincidencias }} coincidencia{{ '' if ac.total_coincidencias == 1 else 's' }}</p>
+      </div>
+      <div class="nx-seg" id="actividad-rango" data-segmented data-segmented-manual role="radiogroup" aria-label="Rango de la actividad">
+        <span class="nx-seg-pill" aria-hidden="true"></span>
+        <button type="button" class="nx-seg-btn" data-seg data-rango="hoy" role="radio" aria-checked="false">Hoy</button>
+        <button type="button" class="nx-seg-btn es-activo" data-seg data-rango="7d" role="radio" aria-checked="true">7 días</button>
+        <button type="button" class="nx-seg-btn" data-seg data-rango="30d" role="radio" aria-checked="false">30 días</button>
+      </div>
+    </div>
+    <div class="nx-barras" id="actividad-barras" data-rango="{{ ac.rango }}" aria-live="polite">
+      {% for et in ac.etiquetas %}
+      {% set n = ac.lecturas[loop.index0] %}{% set c = ac.coincidencias[loop.index0] %}
+      <div class="nx-barra-col" title="{{ et }}: {{ n }} lecturas, {{ c }} coincidencias">
+        <div class="nx-barra-pista">
+          <div class="nx-barra-valor" data-crece="y" style="height: {{ (n * 100 / ac.maximo) if ac.maximo else 0 }}%">
+            {% if c %}<div class="nx-barra-coinc" style="height: {{ c * 100 / n }}%"></div>{% endif %}
+          </div>
+        </div>
+        <span class="nx-barra-et">{{ et }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="nx-leyenda-mini nx-leyenda-abajo"><span><i class="es-listo"></i>Lecturas</span><span><i class="es-curso"></i>Coincidencias</span></p>
+  </section>
+
+  <section class="nx-panel" data-entrada aria-labelledby="t-estudio">
+    <div class="nx-panel-cabeza">
+      <h2 id="t-estudio">Estudio masivo</h2>
+      {% if es_admin %}<a href="/gestion-masiva" class="nx-enlace">Abrir →</a>{% endif %}
+    </div>
+    <div class="nx-dona nx-dona-grande">
+      {% set p1 = (es.correctas * 100 / es.total) if es.total else 0 %}
+      {% set p2 = (es.con_error * 100 / es.total) if es.total else 0 %}
+      <svg class="nx-dona-grafico" viewBox="0 0 42 42" role="img" aria-label="{{ es.pct }} % completado">
+        <circle cx="21" cy="21" r="15.915" fill="none" stroke="var(--nx-elevado)" stroke-width="5"/>
+        {% if p1 %}<circle class="nx-dona-arco" cx="21" cy="21" r="15.915" fill="none" stroke="url(#nx-grad-dona)" stroke-width="5" stroke-linecap="round" stroke-dasharray="{{ p1 }} {{ 100 - p1 }}" stroke-dashoffset="25"/>{% endif %}
+        {% if p2 %}<circle cx="21" cy="21" r="15.915" fill="none" stroke="#f87171" stroke-width="5" stroke-dasharray="{{ p2 }} {{ 100 - p2 }}" stroke-dashoffset="{{ 25 - p1 }}"/>{% endif %}
+        <defs><linearGradient id="nx-grad-dona" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f5c518"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        <text x="21" y="22.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor">{{ es.pct if es.existe else '—' }}{{ ' %' if es.existe else '' }}</text>
+        <text x="21" y="28" text-anchor="middle" font-size="3" fill="currentColor" opacity=".6">completado</text>
+      </svg>
+      <div class="nx-dona-leyenda">
+        {% if es.existe %}
+        <span><i style="background:linear-gradient(135deg,#f5c518,#f59e0b)"></i>{{ miles(es.correctas) }} estudiadas</span>
+        <span><i style="background:#f87171"></i>{{ miles(es.con_error) }} con error</span>
+        <span><i style="background:var(--nx-border-fuerte)"></i>{{ miles(es.pendientes) }} pendientes</span>
+        <small class="nx-panel-sub">Último: {{ miles(es.total) }} placas · {{ es.creado_en | fecha_co }}</small>
+        {% else %}
+        <span class="nx-panel-sub">Todavía no se ha lanzado ningún estudio masivo.</span>
+        {% endif %}
+      </div>
+    </div>
+
+    {% set rc_total = resumen_camara.activa + resumen_camara.en_alerta + resumen_camara.suspendida %}
+    <div class="nx-mini-camara">
+      <p class="nx-mini-titulo">Servicio CAMARA</p>
+      <div class="nx-segbar nx-segbar-fina" role="img" aria-label="{{ resumen_camara.activa }} activas, {{ resumen_camara.en_alerta }} en alerta, {{ resumen_camara.suspendida }} suspendidas">
+        {% if rc_total %}
+        {% if resumen_camara.activa %}<span class="nx-segbar-parte es-listo" style="flex-grow: {{ resumen_camara.activa }}" data-crece="x"></span>{% endif %}
+        {% if resumen_camara.en_alerta %}<span class="nx-segbar-parte es-curso" style="flex-grow: {{ resumen_camara.en_alerta }}" data-crece="x"></span>{% endif %}
+        {% if resumen_camara.suspendida %}<span class="nx-segbar-parte es-pendiente" style="flex-grow: {{ resumen_camara.suspendida }}" data-crece="x"></span>{% endif %}
+        {% else %}<span class="nx-segbar-parte es-pendiente es-vacia"></span>{% endif %}
+      </div>
+      <p class="nx-panel-sub">{{ resumen_camara.activa }} activa(s) · {{ resumen_camara.en_alerta }} en alerta · {{ resumen_camara.suspendida }} suspendida(s)</p>
+      {% if resumen_camara.en_alerta > 0 %}<p class="nx-panel-sub">Hay Operador(es) cerca del corte de este período; revisa su ficha en Usuarios.</p>{% endif %}
+    </div>
+  </section>
+</div>
+
+<!-- Fila 3: (e) Últimos avistamientos · Teléfonos -->
+<div class="nx-rejilla">
+  <section class="nx-panel" data-entrada aria-labelledby="t-ultimos">
+    <div class="nx-panel-cabeza">
+      <h2 id="t-ultimos">Últimos avistamientos</h2>
+      {% if es_admin %}<a href="/nexcam?tab=en-vivo" class="nx-enlace">Ver todos →</a>{% endif %}
+    </div>
+    {% if not ini.ultimos %}
+    <p class="nx-vacio">La cámara todavía no ha enviado placas.</p>
+    {% else %}
+    <div class="nx-avistamientos">
+      {% for a in ini.ultimos %}
+      <a href="/vehiculos/{{ a.placa }}" class="nx-avistamiento{{ ' es-coincidencia' if a.en_lista else '' }}">
+        {% set foto = a.vehiculo or a.snapshot %}
+        {% if foto %}<img src="{{ foto }}" alt="Foto de {{ a.placa }}" loading="lazy" onerror="this.outerHTML='<span class=&quot;nx-foto-vacia&quot;>Sin foto</span>'">
+        {% else %}<span class="nx-foto-vacia">Sin foto</span>{% endif %}
+        <span class="nx-avistamiento-cuerpo">
+          <span class="nx-avistamiento-fila">
+            {{ placa_co(a.placa) }}
+            {% if a.en_lista %}<span class="badge-en-lista">En lista</span>{% endif %}
+          </span>
+          <span class="nx-avistamiento-meta">{{ a.recibido_en | fecha_co }}</span>
+          <span class="nx-avistamiento-meta">{{ a.telefono }}{% if a.operador %} · {{ a.operador }}{% endif %}{% if a.lat and a.lng %} · 📍 {{ '%.4f' | format(a.lat) }}, {{ '%.4f' | format(a.lng) }}{% endif %}</span>
+        </span>
+      </a>
+      {% endfor %}
+    </div>
     {% endif %}
   </section>
 
-  <div>
-    <!-- Teléfonos -->
-    <section class="nx-panel">
-      <div class="nx-panel-cabeza">
-        <h2>Teléfonos</h2>
-        {% if es_admin %}<a href="/nexcam" class="nx-enlace">Administrar →</a>{% endif %}
+  <section class="nx-panel" data-entrada aria-labelledby="t-telefonos">
+    <div class="nx-panel-cabeza">
+      <h2 id="t-telefonos">Teléfonos</h2>
+      {% if es_admin %}<a href="/nexcam" class="nx-enlace">Administrar →</a>{% endif %}
+    </div>
+    {% if not telefonos %}
+    <p class="nx-vacio">Ningún teléfono registrado todavía.</p>
+    {% else %}
+    <div class="nx-lista-tel">
+      {% for t in telefonos %}
+      <div class="nx-tel">
+        <span class="nx-tel-nombre">
+          <span class="nx-tel-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h2"/></svg></span>
+          <span>{{ t.brand or '—' }} {{ t.model or '' }}</span>
+        </span>
+        {% if t.online %}<span class="badge-activa"><span class="punto h-1.5 w-1.5 rounded-full"></span> En línea</span>
+        {% elif not t.authorized %}<span class="badge-posible">Pendiente</span>
+        {% else %}<span class="badge-neutral">Sin conexión</span>{% endif %}
       </div>
-      {% if not telefonos %}
-      <p class="nx-vacio">Ningún teléfono registrado todavía.</p>
-      {% else %}
-      <div class="nx-lista-tel">
-        {% for t in telefonos %}
-        <div class="nx-tel">
-          <span class="nx-tel-nombre">
-            <span class="nx-tel-icono"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h2"/></svg></span>
-            <span>{{ t.brand or '—' }} {{ t.model or '' }}</span>
-          </span>
-          {% if t.online %}<span class="badge-activa"><span class="punto h-1.5 w-1.5 rounded-full"></span> En línea</span>
-          {% elif not t.authorized %}<span class="badge-posible">Pendiente</span>
-          {% else %}<span class="badge-neutral">Sin conexión</span>{% endif %}
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-    </section>
-
-    <!-- Servicio CAMARA -->
-    <section class="nx-panel">
-      <div class="nx-panel-cabeza"><h2>Servicio CAMARA</h2></div>
-      {% set rc_total = resumen_camara.activa + resumen_camara.en_alerta + resumen_camara.suspendida %}
-      <div class="nx-dona">
-        <svg class="nx-dona-grafico" viewBox="0 0 42 42" role="img"
-             aria-label="{{ resumen_camara.activa }} activas, {{ resumen_camara.en_alerta }} en alerta, {{ resumen_camara.suspendida }} suspendidas">
-          <circle cx="21" cy="21" r="15.915" fill="none" stroke="var(--nx-elevado)" stroke-width="6"/>
-          {% if rc_total %}
-          {% set p1 = resumen_camara.activa * 100 / rc_total %}
-          {% set p2 = resumen_camara.en_alerta * 100 / rc_total %}
-          {% set p3 = resumen_camara.suspendida * 100 / rc_total %}
-          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#22c55e" stroke-width="6" stroke-dasharray="{{ p1 }} {{ 100 - p1 }}" stroke-dashoffset="25"/>
-          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#f5c518" stroke-width="6" stroke-dasharray="{{ p2 }} {{ 100 - p2 }}" stroke-dashoffset="{{ 25 - p1 }}"/>
-          <circle cx="21" cy="21" r="15.915" fill="none" stroke="#f87171" stroke-width="6" stroke-dasharray="{{ p3 }} {{ 100 - p3 }}" stroke-dashoffset="{{ 25 - p1 - p2 }}"/>
-          {% endif %}
-          <text x="21" y="23.5" text-anchor="middle" font-size="8" font-weight="700" fill="currentColor">{{ rc_total }}</text>
-        </svg>
-        <div class="nx-dona-leyenda">
-          <span><i style="background:#22c55e"></i>{{ resumen_camara.activa }} activa(s)</span>
-          <span><i style="background:#f5c518"></i>{{ resumen_camara.en_alerta }} en alerta</span>
-          <span><i style="background:#f87171"></i>{{ resumen_camara.suspendida }} suspendida(s)</span>
-        </div>
-      </div>
-      {% if resumen_camara.en_alerta > 0 %}
-      <p class="text-xs text-zinc-500 mt-3">Hay Operador(es) cerca del corte de este período; revisa su ficha en Usuarios.</p>
-      {% endif %}
-    </section>
-
-    {% if es_admin %}
-    <!-- Lista del día -->
-    <section class="nx-panel">
-      <div class="nx-panel-cabeza"><h2>Lista del día</h2></div>
-      <p class="text-xs text-zinc-500 mb-3">Pega aquí las placas de hoy o súbelas desde un archivo.</p>
-      <a href="/vehiculos/carga-masiva" class="nx-btn-placa" style="width:100%; justify-content:center;">Cargar lista del día</a>
-    </section>
+      {% endfor %}
+    </div>
     {% endif %}
-  </div>
+  </section>
 </div>
 
-<!-- Actividad reciente -->
-<section class="nx-panel">
+<!-- Movimientos de la lista (auditoría) -->
+<section class="nx-panel" data-entrada aria-labelledby="t-movimientos">
   <div class="nx-panel-cabeza">
-    <h2>Actividad reciente</h2>
+    <h2 id="t-movimientos">Movimientos de la lista</h2>
     {% if es_admin %}<a href="/auditoria" class="nx-enlace">Ver todo el historial →</a>{% endif %}
   </div>
   <div class="overflow-x-auto" style="margin: 0 -20px;">
@@ -201,4 +299,70 @@
     </table>
   </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var M = window.NxMotion;
+    if (M) M.entrada(document.querySelector('.nx-contenido-ancho'));
+
+    // Actividad: cambiar el rango NO recarga la página (GET de solo lectura).
+    var caja = document.getElementById('actividad-rango');
+    var barras = document.getElementById('actividad-barras');
+    var resumen = document.getElementById('actividad-resumen');
+    if (!caja || !barras || !M) return;
+    var pedido = 0;
+
+    function etiquetaVisible(i, total, rango) {
+      if (rango === 'hoy') return i % 3 === 0;
+      if (rango === '30d') return i % 5 === 0 || i === total - 1;
+      return true;
+    }
+    function pintar(d) {
+      var max = d.maximo || 0;
+      barras.setAttribute('data-rango', d.rango);
+      barras.innerHTML = '';
+      d.etiquetas.forEach(function (et, i) {
+        var n = d.lecturas[i] || 0, c = d.coincidencias[i] || 0;
+        var col = document.createElement('div');
+        col.className = 'nx-barra-col';
+        col.title = et + ': ' + n + ' lecturas, ' + c + ' coincidencias';
+        var pista = document.createElement('div');
+        pista.className = 'nx-barra-pista';
+        var valor = document.createElement('div');
+        valor.className = 'nx-barra-valor';
+        valor.setAttribute('data-crece', 'y');
+        valor.style.height = (max ? n * 100 / max : 0) + '%';
+        if (c) {
+          var co = document.createElement('div');
+          co.className = 'nx-barra-coinc';
+          co.style.height = (c * 100 / n) + '%';
+          valor.appendChild(co);
+        }
+        pista.appendChild(valor);
+        var etq = document.createElement('span');
+        etq.className = 'nx-barra-et';
+        etq.textContent = etiquetaVisible(i, d.etiquetas.length, d.rango) ? et : '';
+        col.appendChild(pista);
+        col.appendChild(etq);
+        barras.appendChild(col);
+      });
+      resumen.textContent = d.total.toLocaleString('es-CO') + ' lecturas · ' + d.total_coincidencias +
+        (d.total_coincidencias === 1 ? ' coincidencia' : ' coincidencias');
+      M.crecer(barras);
+    }
+
+    M.segmentado(caja, function (boton) {
+      var rango = boton.getAttribute('data-rango');
+      var este = ++pedido;
+      barras.classList.add('es-cargando');
+      fetch('/inicio/actividad?rango=' + encodeURIComponent(rango), { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (d) { if (este === pedido) pintar(d); })
+        .catch(function () { if (este === pedido) resumen.textContent = 'No se pudo cargar la actividad. Intenta de nuevo.'; })
+        .then(function () { if (este === pedido) barras.classList.remove('es-cargando'); });
+    });
+  })();
+</script>
 {% endblock %}

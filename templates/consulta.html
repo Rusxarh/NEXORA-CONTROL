@@ -71,10 +71,11 @@
       </div>
       <div>
         <p class="label-field mb-1">Qué consultar</p>
-        <div class="flex flex-wrap gap-2" id="nexoraSelectorAlcance">
-          <button type="button" class="btn-sm btn-primary" data-alcance="RGM">RGM</button>
-          <button type="button" class="btn-sm btn-secondary" data-alcance="JUDICIAL">Judicial</button>
-          <button type="button" class="btn-sm btn-secondary" data-alcance="COMPLETO">RGM + Judicial</button>
+        <div class="nx-seg" id="nexoraSelectorAlcance" data-segmented role="radiogroup" aria-label="Qué consultar">
+          <span class="nx-seg-pill" aria-hidden="true"></span>
+          <button type="button" class="nx-seg-btn es-activo" data-seg data-alcance="RGM" role="radio" aria-checked="true">RGM</button>
+          <button type="button" class="nx-seg-btn" data-seg data-alcance="JUDICIAL" role="radio" aria-checked="false">Judicial</button>
+          <button type="button" class="nx-seg-btn" data-seg data-alcance="COMPLETO" role="radio" aria-checked="false">RGM + Judicial</button>
         </div>
         <input type="hidden" name="alcance" id="nexoraAlcanceElegido" value="RGM">
         <p class="text-[11px] text-zinc-600 mt-1">Judicial se busca por el nombre que haya dejado RGM (consulta RGM primero si no hay uno reciente).</p>
@@ -396,17 +397,11 @@
     var elDetalleEstado = document.getElementById("nexoraDetalleEstado");
     var elCuerpoActuaciones = document.getElementById("nexoraCuerpoActuaciones");
 
-    // Selector de alcance: solo clases ya definidas en app.css
-    // (btn-primary/btn-secondary), nada de CSS nuevo.
+    // Selector de alcance: control segmentado con la slide pill en x
+    // (static/js/motion.js mueve la píldora y marca el activo).
     if (elSelectorAlcance) {
       Array.prototype.forEach.call(elSelectorAlcance.querySelectorAll("[data-alcance]"), function (boton) {
         boton.addEventListener("click", function () {
-          Array.prototype.forEach.call(elSelectorAlcance.querySelectorAll("[data-alcance]"), function (otro) {
-            otro.classList.remove("btn-primary");
-            otro.classList.add("btn-secondary");
-          });
-          boton.classList.remove("btn-secondary");
-          boton.classList.add("btn-primary");
           elAlcanceElegido.value = boton.getAttribute("data-alcance");
         });
       });

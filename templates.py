@@ -114,5 +114,24 @@ def nx_lateral() -> dict:
         return vacio
 
 
+def nx_inicio() -> dict:
+    """Tarjetas del Inicio (inicio_datos.py). Si algo falla, tarjetas en 0, nunca la página caída."""
+    import inicio_datos
+
+    try:
+        return inicio_datos.inicio()
+    except Exception:  # noqa: BLE001
+        return {
+            "estado_base": [],
+            "coincidencias": {"total": 0, "hoy": 0, "semana": 0, "viejas": 0},
+            "estudio": {"existe": False, "total": 0, "correctas": 0, "con_error": 0, "pendientes": 0, "pct": 0,
+                        "estado": None, "creado_en": None},
+            "actividad": {"rango": "7d", "etiquetas": [], "lecturas": [], "coincidencias": [], "total": 0,
+                          "total_coincidencias": 0, "maximo": 0},
+            "ultimos": [],
+        }
+
+
 templates.env.globals["nx_hoy"] = nx_hoy
+templates.env.globals["nx_inicio"] = nx_inicio
 templates.env.globals["nx_lateral"] = nx_lateral

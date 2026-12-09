@@ -1,134 +1,213 @@
 /*
- * motion.js — animaciones del layout de NEXORA CONTROL.
+ * motion.js — animaciones de NEXORA CONTROL (usa GSAP, servido desde
+ * /static/js/vendor/gsap.min.js; sin CDN).
  *
- * slidePill(nav): la píldora clara del ítem activo del menú NO salta de golpe.
- *   1. Al tocar otro ítem, la píldora se ESTIRA desde el ítem actual hasta
- *      cubrir también el nuevo (como una gota que se alarga).
- *   2. La página nueva arranca con la píldora estirada (se guarda en
- *      sessionStorage) y la ENCOGE hasta quedar solo sobre el ítem activo.
- *   Así se ve continua aunque el navegador cambie de página entre los dos pasos.
- *   Con "reducir movimiento" en el sistema, la píldora se coloca sin animar.
+ * Slide pill tipo "gota": UNA píldora del tamaño completo del contenedor,
+ * recortada con clip-path: inset(... round 14px). Al moverse, el borde
+ * delantero llega primero (0,36 s, power3.out) y el trasero lo sigue más
+ * lento (0,55 s, power3.inOut).
+ *   - Menú lateral (eje y): al tocar un ítem empieza la gota; la página
+ *     nueva la repite desde el ítem anterior (se guarda en sessionStorage).
+ *   - Selectores segmentados [data-segmented] (eje x): Consulta
+ *     "RGM / Judicial / RGM + Judicial" e Inicio → Actividad.
+ * Con prefers-reduced-motion la píldora se coloca sin animar.
  *
- * Sin dependencias. Expone window.NxMotion = { slidePill, refrescar }.
+ * Además: animaciones de entrada del Inicio (entrada()).
+ * Expone window.NxMotion = { placePill, slidePill, segmentado, entrada, refrescar }.
  */
 (function () {
   'use strict';
 
-  var CLAVE = 'nx-pill-estirada';
-  var VIGENCIA_MS = 4000; // una píldora estirada más vieja que esto no se usa
-  var ESTIRAR_MS = 200;
-  var ENCOGER_MS = 380;
-  var instancias = [];
+  var gsap = window.gsap || null;
+  var STATE = new WeakMap();
+  var CLAVE = 'nx-pill-desde';
+  var VIGENCIA_MS = 4000;
+  var registrados = [];
 
   function sinMovimiento() {
-    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return !gsap || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }
 
-  /** Posición de un ítem dentro del nav (top/height en px, sin transformaciones). */
-  function caja(item) {
-    return { top: item.offsetTop, height: item.offsetHeight };
+  function edgesOf(box, el) {
+    var W = box.offsetWidth, H = box.offsetHeight;
+    return {
+      t: el.offsetTop, l: el.offsetLeft,
+      r: W - (el.offsetLeft + el.offsetWidth),
+      b: H - (el.offsetTop + el.offsetHeight)
+    };
   }
-
-  function colocar(pill, r, ms, curva) {
-    pill.style.transition = ms
-      ? 'top ' + ms + 'ms ' + curva + ', height ' + ms + 'ms ' + curva + ', opacity 160ms ease'
-      : 'none';
-    pill.style.top = r.top + 'px';
-    pill.style.height = r.height + 'px';
+  function clip(e) {
+    return 'inset(' + e.t + 'px ' + e.r + 'px ' + e.b + 'px ' + e.l + 'px round 14px)';
+  }
+  function pintar(pill, e) {
+    if (gsap) gsap.set(pill, { clipPath: clip(e) });
+    else pill.style.clipPath = clip(e);
     pill.style.opacity = '1';
   }
 
-  function leerEstirada(nav) {
-    try {
-      var g = JSON.parse(sessionStorage.getItem(CLAVE) || 'null');
-      sessionStorage.removeItem(CLAVE);
-      if (!g || Date.now() - g.ts > VIGENCIA_MS || g.nav !== nav.id) return null;
-      return g;
-    } catch (e) {
-      return null;
-    }
+  /** Coloca la píldora sobre `target` sin animar. */
+  function placePill(pill, target) {
+    var st = edgesOf(pill.parentElement, target);
+    if (gsap) gsap.killTweensOf(STATE.get(pill) || {});
+    STATE.set(pill, st);
+    pintar(pill, st);
   }
 
-  function slidePill(nav) {
+  /** Mueve la píldora hasta `target` con el efecto gota (axis 'y' o 'x'). */
+  function slidePill(pill, target, axis) {
+    axis = axis || 'y';
+    if (sinMovimiento()) { placePill(pill, target); return; }
+    var to = edgesOf(pill.parentElement, target);
+    var st = STATE.get(pill) || { t: to.t, l: to.l, r: to.r, b: to.b };
+    STATE.set(pill, st);
+    var paint = function () { pintar(pill, st); };
+    var ab = axis === 'y' ? ['t', 'b'] : ['l', 'r'];
+    var forward = axis === 'y' ? to.t > st.t : to.l > st.l;
+    var lead = forward ? ab[1] : ab[0];
+    var trail = forward ? ab[0] : ab[1];
+    gsap.killTweensOf(st);
+    var v1 = {}; v1[lead] = to[lead];
+    var v2 = {}; v2[trail] = to[trail];
+    gsap.to(st, Object.assign(v1, { duration: 0.36, ease: 'power3.out', onUpdate: paint }));
+    gsap.to(st, Object.assign(v2, { duration: 0.55, ease: 'power3.inOut', onUpdate: paint }));
+    var cross = axis === 'y' ? ['l', 'r'] : ['t', 'b'];
+    var v3 = {}; v3[cross[0]] = to[cross[0]]; v3[cross[1]] = to[cross[1]];
+    gsap.to(st, Object.assign(v3, { duration: 0.4, ease: 'power3.out', onUpdate: paint }));
+  }
+
+  // ------------------------------------------------------------ menú lateral (y)
+
+  function menu(nav) {
     var pill = nav.querySelector('.nx-pill');
-    if (!pill) return null;
-    if (!nav.id) nav.id = 'nx-nav-' + instancias.length;
+    if (!pill) return;
 
-    function activo() {
-      return nav.querySelector('.nx-nav-item.es-activo');
+    function real() { return nav.querySelector('.nx-nav-item[aria-current="page"]'); }
+    function marcar(item) {
+      nav.querySelectorAll('.nx-nav-item').forEach(function (it) { it.classList.toggle('es-activo', it === item); });
     }
-
     function refrescar() {
-      // El ítem de la página (aria-current) manda; deshace un clic previo si se volvió atrás.
-      var real = nav.querySelector('.nx-nav-item[aria-current="page"]');
-      nav.querySelectorAll('.nx-nav-item').forEach(function (it) { it.classList.toggle('es-activo', it === real); });
-      var a = activo();
-      if (!a) { pill.style.opacity = '0'; return; }
-      colocar(pill, caja(a), 0);
+      var a = real();
+      marcar(a);
+      if (a) placePill(pill, a); else pill.style.opacity = '0';
     }
 
-    // 2) Al cargar: venir estirada (si se tocó un ítem en la página anterior) y encoger.
-    var a = activo();
-    if (!a) {
-      pill.style.opacity = '0';
-    } else {
-      var destino = caja(a);
-      var g = sinMovimiento() ? null : leerEstirada(nav);
-      if (g) {
-        colocar(pill, { top: g.top, height: g.height }, 0);
-        void pill.offsetHeight; // fija el punto de partida antes de animar
-        requestAnimationFrame(function () {
-          colocar(pill, destino, ENCOGER_MS, 'cubic-bezier(.22,1.25,.36,1)');
-        });
+    var activo = real();
+    if (!activo) { pill.style.opacity = '0'; }
+    else {
+      var desde = null;
+      try {
+        desde = JSON.parse(sessionStorage.getItem(CLAVE) || 'null');
+        sessionStorage.removeItem(CLAVE);
+      } catch (e) { desde = null; }
+      var previo = desde && Date.now() - desde.ts < VIGENCIA_MS
+        ? nav.querySelector('.nx-nav-item[data-nav="' + desde.nav + '"]') : null;
+      if (previo && previo !== activo && !sinMovimiento()) {
+        placePill(pill, previo);
+        slidePill(pill, activo, 'y');
       } else {
-        colocar(pill, destino, 0);
+        placePill(pill, activo);
       }
     }
 
-    // 1) Al tocar un ítem: estirar hacia él y recordar la forma estirada.
     nav.addEventListener('click', function (e) {
       var item = e.target.closest('.nx-nav-item');
       if (!item || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-      var actual = activo();
+      var actual = nav.querySelector('.nx-nav-item.es-activo');
       if (!actual || actual === item) return;
-      var r1 = caja(actual);
-      var r2 = caja(item);
-      var top = Math.min(r1.top, r2.top);
-      var estirada = { top: top, height: Math.max(r1.top + r1.height, r2.top + r2.height) - top };
-      actual.classList.remove('es-activo');
-      item.classList.add('es-activo');
-      if (sinMovimiento()) return;
-      colocar(pill, estirada, ESTIRAR_MS, 'cubic-bezier(.4,0,.2,1)');
+      marcar(item);
+      slidePill(pill, item, 'y');
       try {
-        sessionStorage.setItem(CLAVE, JSON.stringify({ nav: nav.id, top: estirada.top, height: estirada.height, ts: Date.now() }));
+        sessionStorage.setItem(CLAVE, JSON.stringify({ nav: actual.getAttribute('data-nav'), ts: Date.now() }));
       } catch (err) { /* sin sessionStorage: la página nueva coloca la píldora sin animar */ }
     });
 
-    var inst = { refrescar: refrescar };
-    instancias.push(inst);
-    return inst;
+    registrados.push(refrescar);
   }
 
-  function refrescarTodo() {
-    instancias.forEach(function (i) { i.refrescar(); });
+  // ------------------------------------------------------- selectores segmentados (x)
+
+  /**
+   * <div data-segmented> <span class="nx-seg-pill"></span> <button data-seg>…</button> … </div>
+   * El activo lleva .es-activo (y aria-checked). onCambio(boton) al elegir otro.
+   */
+  function segmentado(caja, onCambio) {
+    var pill = caja.querySelector('.nx-seg-pill');
+    var botones = Array.prototype.slice.call(caja.querySelectorAll('[data-seg]'));
+    if (!pill || !botones.length) return;
+    function activo() { return caja.querySelector('[data-seg].es-activo') || botones[0]; }
+    function marcar(b) {
+      botones.forEach(function (x) {
+        x.classList.toggle('es-activo', x === b);
+        if (x.hasAttribute('aria-checked')) x.setAttribute('aria-checked', x === b ? 'true' : 'false');
+      });
+    }
+    marcar(activo());
+    placePill(pill, activo());
+    botones.forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (b === activo()) return;
+        marcar(b);
+        slidePill(pill, b, 'x');
+        if (onCambio) onCambio(b);
+      });
+    });
+    registrados.push(function () { placePill(pill, activo()); });
   }
 
-  // Si cambia el tamaño (fuentes cargadas, girar el teléfono), la píldora se re-coloca.
+  // ------------------------------------------------------- entrada del Inicio
+
+  /**
+   * Tarjetas [data-entrada] con stagger (opacity 0→1, y 12→0, 0,4 s), barras
+   * [data-crece] crecen desde 0 (ancho o alto según data-crece="x|y") y
+   * números [data-cuenta] cuentan desde 0.
+   */
+  function entrada(raiz) {
+    raiz = raiz || document;
+    if (sinMovimiento()) return;
+    var tarjetas = raiz.querySelectorAll('[data-entrada]');
+    if (tarjetas.length) gsap.from(tarjetas, { opacity: 0, y: 12, duration: 0.4, ease: 'power2.out', stagger: 0.06, clearProps: 'opacity,transform' });
+    crecer(raiz);
+    raiz.querySelectorAll('[data-cuenta]').forEach(function (el) {
+      var fin = parseFloat(el.getAttribute('data-cuenta'));
+      if (!isFinite(fin) || fin <= 0) return;
+      var miles = el.getAttribute('data-miles') !== null;
+      var o = { v: 0 };
+      gsap.to(o, {
+        v: fin, duration: 0.9, ease: 'power2.out',
+        onUpdate: function () {
+          var n = Math.round(o.v);
+          el.textContent = miles ? n.toLocaleString('es-CO') : String(n);
+        }
+      });
+    });
+  }
+
+  /** Barras que crecen desde 0 (también al cambiar el rango de Actividad). */
+  function crecer(raiz) {
+    if (sinMovimiento()) return;
+    var x = raiz.querySelectorAll('[data-crece="x"]');
+    var y = raiz.querySelectorAll('[data-crece="y"]');
+    if (x.length) gsap.from(x, { scaleX: 0, transformOrigin: 'left center', duration: 0.7, ease: 'power3.out', stagger: 0.04, clearProps: 'transform' });
+    if (y.length) gsap.from(y, { scaleY: 0, transformOrigin: 'center bottom', duration: 0.6, ease: 'power3.out', stagger: 0.015, clearProps: 'transform' });
+  }
+
+  // ------------------------------------------------------------ arranque
+
+  function refrescar() { registrados.forEach(function (f) { f(); }); }
+
   var espera;
-  window.addEventListener('resize', function () {
-    clearTimeout(espera);
-    espera = setTimeout(refrescarTodo, 120);
-  });
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(refrescarTodo);
-
-  // Al volver con el botón "atrás" (bfcache) la página se restaura tal cual: re-colocar.
-  window.addEventListener('pageshow', function (e) { if (e.persisted) refrescarTodo(); });
+  window.addEventListener('resize', function () { clearTimeout(espera); espera = setTimeout(refrescar, 120); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(refrescar);
+  window.addEventListener('pageshow', function (e) { if (e.persisted) refrescar(); });
 
   function iniciar() {
-    document.querySelectorAll('[data-slide-pill]').forEach(slidePill);
+    document.querySelectorAll('[data-slide-pill]').forEach(menu);
+    document.querySelectorAll('[data-segmented]').forEach(function (c) {
+      if (!c.hasAttribute('data-segmented-manual')) segmentado(c);
+    });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar);
   else iniciar();
 
-  window.NxMotion = { slidePill: slidePill, refrescar: refrescarTodo };
+  window.NxMotion = { placePill: placePill, slidePill: slidePill, segmentado: segmentado, entrada: entrada, crecer: crecer, refrescar: refrescar };
 })();

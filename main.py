@@ -53,6 +53,7 @@ app = FastAPI(
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
 
 import tiempos  # noqa: E402
+import inicio_web  # noqa: E402  (rediseño: GET de lectura para Inicio → Actividad)
 
 app.add_middleware(tiempos.MiddlewareTiempos)  # Prompt 11 punto 3: log TIEMPO_PAGINA
 app.add_middleware(seguridad.MiddlewareSeguridad)
@@ -75,6 +76,7 @@ app.include_router(puente.router)
 app.include_router(nexcam_api.router)
 app.include_router(nexcam_web.router)
 app.include_router(rgm_web.router)
+app.include_router(inicio_web.router)
 
 # Bot de Telegram (FASE 3): arranca en hilos propios (daemon), nunca bloquea
 # el arranque del servidor. Si no hay token válido, queda desactivado y
