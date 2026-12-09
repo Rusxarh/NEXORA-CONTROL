@@ -1064,6 +1064,7 @@ CREATE TABLE IF NOT EXISTS resumen_placa (
     rgm_en              TEXT,
     rgm_estado          TEXT,
     acreedor_original   TEXT,
+    acreedor            TEXT,
     judicial_en         TEXT,
     procesos            INTEGER NOT NULL DEFAULT 0,
     procesos_financiera INTEGER NOT NULL DEFAULT 0,
@@ -1116,6 +1117,36 @@ def _migrar_estudio_prompt10():
         estudio_masivo.reconstruir_resumen()
 
 
+def _migrar_acreedores_prompt21c():
+    """
+    Prompt 21c punto 3 (aditiva; copia de la base antes, solo la vez que
+    hay algo que agregar): resumen_placa.acreedor (nombre normalizado; el
+    texto original sigue en acreedor_original) y la tabla editable
+    acreedores_equivalencias con las equivalencias de arranque.
+    """
+    import acreedores
+
+    with get_connection() as conn:
+        columnas = {f["name"] for f in conn.execute("PRAGMA table_info(resumen_placa)")}
+        tablas = {f["name"] for f in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        falta_col = "acreedor" not in columnas
+        falta_tabla = "acreedores_equivalencias" not in tablas
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not (falta_col or falta_tabla):
+        return
+    if hay_filas:
+        respaldar_base("antes-acreedores-prompt21c")
+    with get_connection() as conn:
+        if falta_col:
+            conn.execute("ALTER TABLE resumen_placa ADD COLUMN acreedor TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_resumen_placa_acreedor ON resumen_placa (acreedor)")
+        conn.executescript(acreedores.TABLA_SQL)
+        if falta_tabla:
+            conn.executemany("INSERT OR IGNORE INTO acreedores_equivalencias (contiene, nombre) VALUES (?, ?)",
+                             acreedores.EQUIVALENCIAS_INICIALES)
+    acreedores.recalcular_todos()
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -1148,6 +1179,7 @@ def inicializar_db():
     _migrar_grado_asignado()
     _migrar_motivo_baja()
     _migrar_estudio_prompt10()
+    _migrar_acreedores_prompt21c()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()
@@ -1476,10 +1508,19 @@ def listar_logs_de_placa(placa: str):
 VEHICULOS_POR_PAGINA = 100
 
 
-def _filtro_inventario(query: str = None, estado: str = None, grado: int = None) -> tuple:
+def _filtro_inventario(query: str = None, estado: str = None, grado: int = None, acreedor: str = None) -> tuple:
     if estado is not None and estado not in ESTADOS_VEHICULO:
         raise ValorInvalidoError(f"Estado inválido: {estado}")
     condiciones, params = [], []
+    if acreedor:
+        # Prompt 21c punto 3 (solo Admin; vehiculos.py decide quién lo usa).
+        if acreedor == "__sin__":
+            condiciones.append("placa NOT IN (SELECT placa FROM resumen_placa WHERE rgm_en IS NOT NULL)")
+        elif acreedor == "__ninguno__":
+            condiciones.append("placa IN (SELECT placa FROM resumen_placa WHERE rgm_en IS NOT NULL AND acreedor IS NULL)")
+        else:
+            condiciones.append("placa IN (SELECT placa FROM resumen_placa WHERE acreedor = ?)")
+            params.append(acreedor)
     if grado in (1, 2, 3):
         # Prompt 21c: grado efectivo (a mano o por tiempo), ver camara.sql_grado_placa.
         import camara
@@ -1497,7 +1538,7 @@ def _filtro_inventario(query: str = None, estado: str = None, grado: int = None)
 
 
 def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICULOS_POR_PAGINA,
-                     desplazamiento: int = 0, grado: int = None):
+                     desplazamiento: int = 0, grado: int = None, acreedor: str = None):
     """
     Una PÁGINA del Inventario (Prompt 11 punto 3): búsqueda por placa
     (parcial, sin importar mayúsculas) y filtro por estado, más recientes
@@ -1505,7 +1546,7 @@ def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICU
     de una (7,8 s y ~100 MB de HTML). El total va aparte: contar_vehiculos.
     Solo las columnas que pinta la tabla.
     """
-    donde, params = _filtro_inventario(query, estado, grado)
+    donde, params = _filtro_inventario(query, estado, grado, acreedor)
     # Con búsqueda, "+fecha_ingreso" impide que SQLite recorra el índice de
     # fecha fila por fila buscando coincidencias (725 ms con "GCT"): filtra
     # primero y ordena solo lo que coincidió. Sin búsqueda, el índice
@@ -1517,9 +1558,9 @@ def buscar_vehiculos(query: str = None, estado: str = None, limite: int = VEHICU
         return [dict(r) for r in conn.execute(sql, [*params, int(limite), max(int(desplazamiento), 0)])]
 
 
-def contar_vehiculos(query: str = None, estado: str = None, grado: int = None) -> int:
+def contar_vehiculos(query: str = None, estado: str = None, grado: int = None, acreedor: str = None) -> int:
     """COUNT(*) en SQL con el mismo filtro que buscar_vehiculos."""
-    donde, params = _filtro_inventario(query, estado, grado)
+    donde, params = _filtro_inventario(query, estado, grado, acreedor)
     with get_connection() as conn:
         return conn.execute(f"SELECT COUNT(*) FROM vehiculos{donde}", params).fetchone()[0]
 

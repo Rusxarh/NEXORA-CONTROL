@@ -126,6 +126,10 @@ def actualizar_resumen(placa: str, error: Optional[str] = None):
     snap_jud = db.obtener_ultimo_snapshot_por_fuente(placa, "JUDICIAL")
     rgm = _leer_json(snap_rgm)
     procesos = procesos_marcados(placa) if snap_jud else []
+    import acreedores
+
+    acreedor_original = acreedor_de_rgm(rgm)
+    acreedor = acreedores.normalizar(acreedor_original)
     with db.get_connection() as conn:
         anterior = conn.execute("SELECT error_en, error_texto FROM resumen_placa WHERE placa = ?", (placa,)).fetchone()
         if error:
@@ -138,17 +142,18 @@ def actualizar_resumen(placa: str, error: Optional[str] = None):
         else:
             error_en, error_texto = None, None
         conn.execute(
-            """INSERT INTO resumen_placa (placa, rgm_en, rgm_estado, acreedor_original, judicial_en, procesos,
+            """INSERT INTO resumen_placa (placa, rgm_en, rgm_estado, acreedor_original, acreedor, judicial_en, procesos,
                                           procesos_financiera, error_en, error_texto, actualizado_en)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
                ON CONFLICT(placa) DO UPDATE SET
                  rgm_en = excluded.rgm_en, rgm_estado = excluded.rgm_estado,
-                 acreedor_original = excluded.acreedor_original, judicial_en = excluded.judicial_en,
+                 acreedor_original = excluded.acreedor_original, acreedor = excluded.acreedor,
+                 judicial_en = excluded.judicial_en,
                  procesos = excluded.procesos, procesos_financiera = excluded.procesos_financiera,
                  error_en = excluded.error_en, error_texto = excluded.error_texto,
                  actualizado_en = excluded.actualizado_en""",
             (placa, snap_rgm["creado_en"] if snap_rgm else None, rgm.get("estado") if snap_rgm else None,
-             acreedor_de_rgm(rgm), snap_jud["creado_en"] if snap_jud else None, len(procesos),
+             acreedor_original, acreedor, snap_jud["creado_en"] if snap_jud else None, len(procesos),
              sum(1 for p in procesos if p.get("coincide_acreedor")), error_en, error_texto),
         )
 
@@ -216,10 +221,19 @@ def _where(f: dict, con_tarjeta: bool = True, hoy: Optional[date] = None) -> tup
 
 
 def _condicion_acreedor(acreedor: str) -> tuple:
-    """Gancho para el filtro por acreedor (Prompt 21c punto 3)."""
-    if acreedor == "__sin__":
-        return "r.acreedor_original IS NULL", []
-    return "r.acreedor_original = ?", [acreedor]
+    """Filtro por acreedor normalizado (Prompt 21c punto 3)."""
+    import acreedores
+
+    return acreedores.condicion_sql(acreedor)
+
+
+def contar_acreedores(f: dict) -> list:
+    """Tarjetas por acreedor con los demás filtros (grado, año, tarjeta,
+    sin revisar...) pero sin el propio acreedor."""
+    import acreedores
+
+    where, params = _where({**f, "acreedor": ""})
+    return acreedores.contar(where, params)
 
 
 def contar(f: dict) -> dict:
@@ -266,7 +280,7 @@ def anios_disponibles() -> list:
 
 _COLUMNAS_LISTA = f"""
     v.placa, v.fecha_ingreso, v.marca, v.linea, v.modelo, v.color, v.grado_asignado,
-    r.rgm_en, r.rgm_estado, r.acreedor_original, r.judicial_en, r.procesos, r.procesos_financiera,
+    r.rgm_en, r.rgm_estado, r.acreedor_original, r.acreedor, r.judicial_en, r.procesos, r.procesos_financiera,
     r.error_en, r.error_texto, pr.revisada_en AS revisada_manual_en, pr.usuario_id AS revisada_por,
     {_EXPR_REVISADA} AS revisada
 """

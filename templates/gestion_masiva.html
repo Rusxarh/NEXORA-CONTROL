@@ -127,6 +127,23 @@
     {% endfor %}
   </div>
 
+  <!-- Prompt 21c punto 3: por acreedor (se combina con los demás filtros) -->
+  <div class="card">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+      <h2 class="text-sm font-semibold text-zinc-100">🏦 Por acreedor</h2>
+      <div class="flex flex-wrap gap-2">
+        {% if f.acreedor %}<a href="/gestion-masiva/acreedor/excel?acreedor={{ f.acreedor | urlencode }}" class="btn-secondary btn-sm">⬇ Descargar Excel de {{ acreedor_etiqueta }}</a>{% endif %}
+        <a href="/gestion-masiva/acreedores" class="btn-secondary btn-sm">✏️ Equivalencias</a>
+      </div>
+    </div>
+    <div class="flex flex-wrap gap-2" id="gm-acreedores">
+      <a href="{{ url_filtros(f, acreedor='') }}" class="gm-tarjeta {{ 'es-activa' if not f.acreedor }}">Todos</a>
+      {% for a in acreedores_tarjetas %}
+      <a href="{{ url_filtros(f, acreedor=a.clave) }}" class="gm-tarjeta {{ 'es-activa' if f.acreedor == a.clave }}">{{ a.nombre }} <b>{{ '{:,}'.format(a.n).replace(',', '.') }}</b></a>
+      {% endfor %}
+    </div>
+  </div>
+
   <div class="gm-cuerpo">
     <section class="card gm-cuerpo-lista">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-3">

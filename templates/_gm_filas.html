@@ -34,7 +34,7 @@
         <td class="table-cell"><span class="nx-grado nx-grado-{{ p.grado }}" title="{{ 'Grado puesto a mano' if p.grado_manual else 'Grado por tiempo' }}">{{ p.grado }}{{ ' ✋' if p.grado_manual }}</span></td>
         <td class="table-cell text-zinc-400 whitespace-nowrap">{{ p.antiguedad_dias if p.antiguedad_dias is not none else '—' }} día(s)</td>
         <td class="table-cell text-zinc-300">{{ [p.marca, p.linea, p.modelo] | select | join(' ') or '—' }}</td>
-        <td class="table-cell text-zinc-300">{{ p.acreedor_original or '—' }}</td>
+        <td class="table-cell text-zinc-300" title="{{ p.acreedor_original or '' }}">{{ p.acreedor or ('Sin RGM' if not p.rgm_en else '—') }}</td>
         <td class="table-cell whitespace-nowrap">
           {% if p.judicial_en %}{{ p.procesos or 0 }}{% if p.procesos_financiera %} · <span class="gm-financiera">🏦 {{ p.procesos_financiera }}</span>{% endif %}{% else %}<span class="text-zinc-600">—</span>{% endif %}
         </td>

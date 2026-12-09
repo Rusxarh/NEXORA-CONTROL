@@ -941,6 +941,100 @@ class BotTelegram:
                  f"{_esc(p.get('operador') or '')} · {_esc(p.get('device') or 'Teléfono')}, {_hora(p.get('ts'))}")
         self._a_todos(texto, extra={"disable_notification": True}, chats=self._chats_admin())
 
+    # ------------------------------------------------------------ Prompt 21c punto 3: por acreedor (solo Admin)
+
+    POR_PAGINA_ACREEDOR = 10
+
+    def _es_admin_chat(self, chat_id) -> bool:
+        usuario = self._usuario_de_chat(chat_id)
+        return bool(usuario and usuario["rol"] == "Admin" and usuario["estado"] == "activo")
+
+    @staticmethod
+    def _clave_callback_acreedor(clave: str, indice: int) -> str:
+        """El nombre va en el botón si cabe (callback_data máx. 64 bytes);
+        si no, su puesto en la lista ("#3")."""
+        return clave if len(f"acre:v:9999:{clave}".encode("utf-8")) <= 64 else f"#{indice}"
+
+    def _mostrar_o_editar(self, chat_id, message_id, texto: str, botones: list):
+        cuerpo = {"chat_id": chat_id, "text": texto, "parse_mode": "HTML",
+                  "reply_markup": {"inline_keyboard": botones}}
+        if message_id:
+            try:
+                return self._llamar("editMessageText", {**cuerpo, "message_id": message_id})
+            except Exception:
+                pass
+        return self._llamar("sendMessage", cuerpo)
+
+    def _por_acreedor(self, chat_id, message_id, valor: str):
+        """acre:lista -> acreedores con su conteo; acre:v:<pág>:<clave> ->
+        sus placas de a 10 con ⬅️ Volver; acre:x:<clave> -> Excel. Acreedor,
+        deudor y documento SOLO Admin: un Operador no recibe nada."""
+        import acreedores
+
+        if not self._es_admin_chat(chat_id):
+            return
+        lista = acreedores.contar()
+        partes = valor.split(":", 2)
+        sub = partes[0]
+        if sub == "lista":
+            botones, fila = [], []
+            for i, a in enumerate(lista):
+                fila.append({"text": f"{a['nombre']} ({a['n']:,})".replace(",", "."),
+                             "callback_data": f"acre:v:1:{self._clave_callback_acreedor(a['clave'], i)}"})
+                if len(fila) == 2:
+                    botones.append(fila)
+                    fila = []
+            if fila:
+                botones.append(fila)
+            texto = "🏦 <b>Placas por acreedor</b>\nToca uno para ver sus placas." if lista else "🏦 Todavía no hay placas."
+            return self._mostrar_o_editar(chat_id, message_id, texto, botones)
+
+        def resolver(clave):
+            if clave.startswith("#") and clave[1:].isdigit() and int(clave[1:]) < len(lista):
+                return lista[int(clave[1:])]["clave"]
+            return clave
+
+        if sub == "v" and len(partes) == 3:
+            pagina = int(partes[1]) if partes[1].isdigit() else 1
+            clave_cb = partes[2]
+            clave = resolver(clave_cb)
+            por_pagina = self.POR_PAGINA_ACREEDOR
+            filas, total = acreedores.placas_de(clave, por_pagina, (pagina - 1) * por_pagina)
+            paginas = max((total + por_pagina - 1) // por_pagina, 1)
+            lineas = [f"🏦 <b>{_esc(acreedores.etiqueta(clave))}</b> · {total:,} placa(s)".replace(",", "."),
+                      f"Página {pagina} de {paginas}", ""]
+            for n, f in enumerate(filas, start=(pagina - 1) * por_pagina + 1):
+                lineas.append(f"{n}. <b>{_esc(_fmt_placa(f['placa']))}</b> · Grado {f['grado']}"
+                              + (f" · {_esc(f['vehiculo'])}" if f["vehiculo"] else ""))
+            navegacion = []
+            if pagina > 1:
+                navegacion.append({"text": "◀", "callback_data": f"acre:v:{pagina - 1}:{clave_cb}"})
+            navegacion.append({"text": f"{pagina}/{paginas}", "callback_data": "noop"})
+            if pagina < paginas:
+                navegacion.append({"text": "▶", "callback_data": f"acre:v:{pagina + 1}:{clave_cb}"})
+            botones = [navegacion, [{"text": "📄 Excel", "callback_data": f"acre:x:{clave_cb}"},
+                                    {"text": "⬅️ Volver", "callback_data": "acre:lista"}]]
+            return self._mostrar_o_editar(chat_id, message_id, "\n".join(lineas), botones)
+
+        if sub == "x" and len(partes) >= 2:
+            import tempfile
+
+            clave = resolver(valor.split(":", 1)[1])
+            nombre = re.sub(r"[^A-Za-z0-9]+", "-", acreedores.etiqueta(clave)).strip("-").lower() or "acreedor"
+            ruta = Path(tempfile.mkdtemp()) / f"placas-{nombre}.xlsx"
+            ruta.write_bytes(acreedores.excel_de(clave))
+            usuario = self._usuario_de_chat(chat_id)
+            db.registrar_log(usuario["id"], "EXCEL_ACREEDOR",
+                             observaciones=f"Excel de {acreedores.etiqueta(clave)} por Telegram.")
+            try:
+                self._enviar_documento(chat_id, ruta, f"📄 Placas de {_esc(acreedores.etiqueta(clave))}", ruta.name,
+                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            finally:
+                try:
+                    ruta.unlink()
+                except OSError:
+                    pass
+
     def _texto_estado(self) -> str:
         dispositivos = nexcam_db.listar_dispositivos()
         autorizados = [d for d in dispositivos if d["authorized"]]
@@ -1753,6 +1847,11 @@ class BotTelegram:
             del self.esperando[chat_id]
 
         if txt == B["estado"] or cmd == "/estado":
+            # Prompt 21c punto 3: Admin ve además [🏦 Por acreedor]
+            # (el teclado de abajo sigue puesto: es persistente).
+            if self._es_admin_chat(chat_id):
+                return self._texto(chat_id, self._texto_estado(), {"reply_markup": {"inline_keyboard": [[
+                    {"text": "🏦 Por acreedor", "callback_data": "acre:lista"}]]}})
             return self._texto(chat_id, self._texto_estado(), self._con_menu())
         if txt == B["ultimas"] or cmd == "/ultimas":
             return self._ultimas(chat_id)
@@ -1941,6 +2040,9 @@ class BotTelegram:
                     except Exception as e:
                         self.log(f"Telegram: no se pudo responder el pedido de RGM de {placa} - {e}")
                 return
+
+            if accion == "acre":
+                return self._por_acreedor(chat_id, (q.get("message") or {}).get("message_id"), valor)
 
             if accion == "noop":
                 return  # el botón "1/4" (indicador de página): solo hacía falta el ack de arriba

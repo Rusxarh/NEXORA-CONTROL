@@ -95,26 +95,34 @@ def index(
     q: str = "",
     pagina: int = 1,
     grado: str = "",
+    acreedor: str = "",
     mensaje: Optional[str] = None,
     tipo: str = "info",
 ):
+    import acreedores
     import camara
 
+    # Prompt 21c punto 3: acreedor (columna y filtro) SOLO para Admin.
+    es_admin = usuario_actual.get("rol") == "Admin"
+    acreedor = acreedor.strip() if es_admin else ""
     # "todos" no es un estado real de la tabla: solo activo/baja filtran en SQL.
     estado_filtro = filtro if filtro in db.ESTADOS_VEHICULO else None
     busqueda = q.strip() or None
     grado_filtro = int(grado) if grado in ("1", "2", "3") else None
     # Prompt 11 punto 3: de a 100 por página, con el total contado aparte en SQL.
     por_pagina = db.VEHICULOS_POR_PAGINA
-    total = db.contar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro)
+    total = db.contar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro, acreedor=acreedor or None)
     total_paginas = max((total + por_pagina - 1) // por_pagina, 1)
     pagina = min(max(pagina, 1), total_paginas)
-    vehiculos = db.buscar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro,
+    vehiculos = db.buscar_vehiculos(query=busqueda, estado=estado_filtro, grado=grado_filtro, acreedor=acreedor or None,
                                     limite=por_pagina, desplazamiento=(pagina - 1) * por_pagina)
+    por_placa = acreedores.acreedor_por_placa([v["placa"] for v in vehiculos]) if es_admin else {}
     # Prompt 21c: grado de cada placa (a mano o por tiempo).
     for v in vehiculos:
         v["grado"] = camara.grado_efectivo(v["fecha_ingreso"], v.get("grado_asignado"))
         v["grado_origen"] = camara.origen_grado(v.get("grado_asignado"))
+        if es_admin:
+            v["acreedor"] = por_placa.get(v["placa"])
 
     return templates.TemplateResponse(
         request,
@@ -130,6 +138,8 @@ def index(
             "filtro": filtro,
             "q": q,
             "grado": str(grado_filtro or ""),
+            "acreedor": acreedor,
+            "acreedores_opciones": acreedores.contar() if es_admin else [],
             "tipos_vehiculo": db.TIPOS_VEHICULO,
             "usuario_actual": usuario_actual,
             "mensaje": mensaje,
@@ -161,6 +171,10 @@ def vehiculos_buscar_vivo(
 
     estado_filtro = filtro if filtro in db.ESTADOS_VEHICULO else None
     coincidencias = db.buscar_vehiculos_vivo(q, estado=estado_filtro, limite=50)
+    import acreedores
+
+    es_admin = usuario_actual.get("rol") == "Admin"
+    por_placa = acreedores.acreedor_por_placa([v["placa"] for v in coincidencias]) if es_admin else {}
     resultado = [
         {
             "placa": v["placa"],
@@ -171,6 +185,7 @@ def vehiculos_buscar_vivo(
             "fecha_baja": fecha_co(v["fecha_baja"]),
             "grado": camara.grado_efectivo(v["fecha_ingreso"], v.get("grado_asignado")),
             "grado_manual": camara.grado_asignado_valido(v.get("grado_asignado")) is not None,
+            **({"acreedor": por_placa.get(v["placa"])} if es_admin else {}),
         }
         for v in coincidencias
     ]

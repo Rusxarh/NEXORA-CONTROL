@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block titulo %}Acreedores · NEXORA{% endblock %}
+
+{#
+  Prompt 21c punto 3: tabla EDITABLE de equivalencias de acreedor
+  ("si el nombre contiene X, se muestra como Y"). El texto original del
+  RGM nunca se pierde. Al guardar o quitar, se recalcula el acreedor de
+  todas las placas. Solo Admin.
+#}
+
+{% block contenido %}
+<div class="space-y-6">
+  {% set seccion_activa = 'estudio' %}
+  {% include "_tabs_gestion_masiva.html" %}
+
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h1 class="text-lg font-semibold text-zinc-100">🏦 Acreedores: equivalencias</h1>
+      <p class="text-xs text-zinc-500 mt-1">Si el nombre del acreedor del RGM <b>contiene</b> el texto, se muestra con el nombre corto. Sin tildes, puntos ni «S.A.»/«BIC»: eso se quita solo.</p>
+    </div>
+    <a href="/gestion-masiva" class="btn-secondary btn-sm">← Estudio masivo</a>
+  </div>
+
+  {% if mensaje %}
+  <div class="{{ 'alert-error' if tipo_mensaje == 'error' else 'alert-success' }} text-sm" role="status">{{ mensaje }}</div>
+  {% endif %}
+
+  <section class="card">
+    <h2 class="text-sm font-semibold text-zinc-100 mb-3">Agregar</h2>
+    <form method="post" action="/gestion-masiva/acreedores/guardar" class="flex flex-wrap items-end gap-2">
+      <label class="text-xs text-zinc-500">Si contiene<input name="contiene" class="input-field" placeholder="FINANDINA" required></label>
+      <label class="text-xs text-zinc-500">Se muestra como<input name="nombre" class="input-field" placeholder="Finandina" required></label>
+      <button class="btn-primary btn-sm" type="submit">Guardar</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2 class="text-sm font-semibold text-zinc-100 mb-3">Equivalencias ({{ equivalencias | length }})</h2>
+    <div class="overflow-x-auto -mx-5">
+      <table class="table-shell">
+        <thead><tr class="table-head-row">
+          <th class="table-head-cell">Si contiene</th><th class="table-head-cell">Se muestra como</th>
+          <th class="table-head-cell">Placas</th><th class="table-head-cell"></th>
+        </tr></thead>
+        <tbody class="table-body">
+          {% for e in equivalencias %}
+          <tr class="table-row">
+            <td class="table-cell" colspan="2">
+              <form method="post" action="/gestion-masiva/acreedores/guardar" class="flex flex-wrap gap-2">
+                <input type="hidden" name="equivalencia_id" value="{{ e.id }}">
+                <input name="contiene" value="{{ e.contiene }}" class="input-field w-auto font-mono text-xs" aria-label="Si contiene">
+                <input name="nombre" value="{{ e.nombre }}" class="input-field w-auto text-xs" aria-label="Se muestra como">
+                <button class="btn-secondary btn-sm" type="submit">Guardar</button>
+              </form>
+            </td>
+            <td class="table-cell">{{ e.placas }}</td>
+            <td class="table-cell text-right">
+              <form method="post" action="/gestion-masiva/acreedores/{{ e.id }}/borrar" onsubmit="return confirm('¿Quitar esta equivalencia?')">
+                <button class="btn-danger-soft btn-sm" type="submit">Quitar</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 class="text-sm font-semibold text-zinc-100 mb-3">Cómo vienen en el RGM</h2>
+    {% if originales %}
+    <ul class="text-sm space-y-1">
+      {% for o in originales %}<li><span class="text-zinc-400">{{ o.acreedor_original }}</span> → <b class="text-zinc-100">{{ o.acreedor }}</b> <span class="text-zinc-500">({{ o.n }})</span></li>{% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-sm text-zinc-500">Todavía no hay RGM con acreedor.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

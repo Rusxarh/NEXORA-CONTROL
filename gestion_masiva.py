@@ -257,6 +257,7 @@ def gestion_masiva_vista(
     acciones de grupo, el selector [RGM] [JUDICIAL] [RGM + JUDICIAL] y la
     barra en vivo del estudio.
     """
+    import acreedores
     import estudio_masivo
 
     f = _filtros_de(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
@@ -282,6 +283,8 @@ def gestion_masiva_vista(
             "marcar_primeras": MARCAR_PRIMERAS,
             "motivos_baja": db.MOTIVOS_BAJA,
             "conteos": conteos,
+            "acreedores_tarjetas": estudio_masivo.contar_acreedores(f),
+            "acreedor_etiqueta": acreedores.etiqueta(f["acreedor"]) if f["acreedor"] else "",
             "estudio": estudio_masivo.progreso(activo["id"]) if activo else None,
             "aviso_fin": aviso_fin,
             "historial": estudio_masivo.historial(10),
@@ -511,6 +514,68 @@ def estudio_excel(estudio_id: int, usuario_actual: dict = Depends(usuarios.reque
         placas = [x["placa"] for x in conn.execute(
             "SELECT placa FROM cola_estudio WHERE estudio_id = ? ORDER BY prioridad DESC, orden", (estudio_id,))]
     return _respuesta_excel(estudio_masivo.generar_excel(placas), f"estudio-{estudio_id}.xlsx")
+
+
+# ---------------------------------------------------------------------------
+# Prompt 21c punto 3: acreedores (Excel por acreedor y tabla editable)
+# ---------------------------------------------------------------------------
+
+@router.get("/gestion-masiva/acreedor/excel")
+def acreedor_excel(acreedor: str, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    """"Descargar Excel de <acreedor>" (solo Admin)."""
+    import re as _re
+
+    import acreedores
+
+    nombre = _re.sub(r"[^A-Za-z0-9]+", "-", acreedores.etiqueta(acreedor)).strip("-").lower() or "acreedor"
+    db.registrar_log(usuario_actual["id"], "EXCEL_ACREEDOR", observaciones=f"Excel de {acreedores.etiqueta(acreedor)}.")
+    return _respuesta_excel(acreedores.excel_de(acreedor), f"placas-{nombre}-{datetime.now().strftime('%Y%m%d')}.xlsx")
+
+
+@router.get("/gestion-masiva/acreedores")
+def acreedores_vista(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin),
+                     mensaje: Optional[str] = None, tipo: str = "info"):
+    import acreedores
+
+    with db.get_connection() as conn:
+        originales = [dict(f) for f in conn.execute(
+            """SELECT acreedor_original, acreedor, COUNT(*) AS n FROM resumen_placa
+               WHERE acreedor_original IS NOT NULL GROUP BY acreedor_original, acreedor ORDER BY n DESC""")]
+    return templates.TemplateResponse(request, "acreedores.html", {
+        "request": request, "usuario_actual": usuario_actual, "ruta_activa": "gestion_masiva",
+        "equivalencias": acreedores.listar_equivalencias(), "originales": originales,
+        "mensaje": mensaje, "tipo_mensaje": tipo,
+    })
+
+
+@router.post("/gestion-masiva/acreedores/guardar")
+def acreedores_guardar(contiene: str = Form(""), nombre: str = Form(""), equivalencia_id: str = Form(""),
+                       usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    from urllib.parse import quote
+
+    import acreedores
+
+    try:
+        cambios = acreedores.guardar_equivalencia(contiene, nombre, usuario_actual["id"],
+                                                  int(equivalencia_id) if equivalencia_id.isdigit() else None)
+        msg, tipo = f"Guardado. {cambios} placa(s) cambiaron de acreedor.", "exito"
+    except db.ValorInvalidoError as e:
+        msg, tipo = str(e), "error"
+    return RedirectResponse(f"/gestion-masiva/acreedores?mensaje={quote(msg)}&tipo={tipo}", status_code=303)
+
+
+@router.post("/gestion-masiva/acreedores/{equivalencia_id}/borrar")
+def acreedores_borrar(equivalencia_id: int, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    from urllib.parse import quote
+
+    import acreedores
+
+    try:
+        cambios = acreedores.borrar_equivalencia(equivalencia_id, usuario_actual["id"])
+        msg, tipo = f"Quitada. {cambios} placa(s) cambiaron de acreedor.", "exito"
+    except db.RegistroNoEncontradoError as e:
+        msg, tipo = str(e), "error"
+    return RedirectResponse(f"/gestion-masiva/acreedores?mensaje={quote(msg)}&tipo={tipo}", status_code=303)
 
 
 # ---------------------------------------------------------------------------
