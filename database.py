@@ -1065,6 +1065,8 @@ CREATE TABLE IF NOT EXISTS resumen_placa (
     rgm_estado          TEXT,
     acreedor_original   TEXT,
     acreedor            TEXT,
+    banco_original      TEXT,
+    acreedor_carga      TEXT,
     judicial_en         TEXT,
     procesos            INTEGER NOT NULL DEFAULT 0,
     procesos_financiera INTEGER NOT NULL DEFAULT 0,
@@ -1147,6 +1149,36 @@ def _migrar_acreedores_prompt21c():
     acreedores.recalcular_todos()
 
 
+def _migrar_acreedor_carga_prompt21d():
+    """
+    Prompt 21d (aditiva; copia de la base antes, solo la vez que hay algo
+    que agregar): resumen_placa.banco_original (el banco que vino en la
+    carga, tal cual) y acreedor_carga (normalizado con la misma tabla de
+    equivalencias), llenados desde vehiculos.banco. Se usa solo cuando la
+    placa no tiene RGM: el RGM siempre manda.
+    """
+    import acreedores
+
+    with get_connection() as conn:
+        columnas = {f["name"] for f in conn.execute("PRAGMA table_info(resumen_placa)")}
+        faltan = [c for c in ("banco_original", "acreedor_carga") if c not in columnas]
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not faltan:
+        return
+    if hay_filas:
+        respaldar_base("antes-acreedor-carga-prompt21d")
+    with get_connection() as conn:
+        for columna in faltan:
+            conn.execute(f"ALTER TABLE resumen_placa ADD COLUMN {columna} TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_resumen_placa_acreedor_carga ON resumen_placa (acreedor_carga)")
+        # Equivalencias que se agregaron en el 21d (una sola vez; si ya
+        # existen, no se tocan).
+        conn.executemany("INSERT OR IGNORE INTO acreedores_equivalencias (contiene, nombre) VALUES (?, ?)",
+                         acreedores.EQUIVALENCIAS_NUEVAS_21D)
+    acreedores.recalcular_todos()
+    acreedores.actualizar_carga()
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -1180,6 +1212,7 @@ def inicializar_db():
     _migrar_motivo_baja()
     _migrar_estudio_prompt10()
     _migrar_acreedores_prompt21c()
+    _migrar_acreedor_carga_prompt21d()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()
@@ -1446,6 +1479,11 @@ def aplicar_carga_masiva(items: list, usuario_id: int, registrar_auditoria_indiv
                 else:
                     resumen["sin_cambios"].append(placa)
 
+    # Prompt 21d: el banco de la carga alimenta el acreedor "(según carga)".
+    con_banco = [(i.get("placa") or "").strip().upper() for i in items if i.get("banco")]
+    if con_banco:
+        import acreedores
+        acreedores.actualizar_carga(con_banco)
     return resumen
 
 
@@ -1514,12 +1552,15 @@ def _filtro_inventario(query: str = None, estado: str = None, grado: int = None,
     condiciones, params = [], []
     if acreedor:
         # Prompt 21c punto 3 (solo Admin; vehiculos.py decide quién lo usa).
+        # Prompt 21d: el del RGM, o si no hay RGM, el de la carga.
         if acreedor == "__sin__":
-            condiciones.append("placa NOT IN (SELECT placa FROM resumen_placa WHERE rgm_en IS NOT NULL)")
+            condiciones.append("placa NOT IN (SELECT placa FROM resumen_placa "
+                               "WHERE rgm_en IS NOT NULL OR acreedor_carga IS NOT NULL)")
         elif acreedor == "__ninguno__":
             condiciones.append("placa IN (SELECT placa FROM resumen_placa WHERE rgm_en IS NOT NULL AND acreedor IS NULL)")
         else:
-            condiciones.append("placa IN (SELECT placa FROM resumen_placa WHERE acreedor = ?)")
+            condiciones.append("placa IN (SELECT placa FROM resumen_placa "
+                               "WHERE (CASE WHEN rgm_en IS NOT NULL THEN acreedor ELSE acreedor_carga END) = ?)")
             params.append(acreedor)
     if grado in (1, 2, 3):
         # Prompt 21c: grado efectivo (a mano o por tiempo), ver camara.sql_grado_placa.
@@ -1921,7 +1962,9 @@ def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = F
                 # Prompt 21c: el grado elegido al cargar queda fijo; "otro
                 # grado" = el que tiene hoy (a mano o por tiempo) es distinto.
                 actual = camara.grado_efectivo(fila["fecha_ingreso"], fila["grado_asignado"])
-                if actual != grado:
+                # Prompt 21d: con "Automático" (grado None), "otro grado" =
+                # las que tienen un grado puesto a mano.
+                if (grado is None and fila["grado_asignado"] in (1, 2, 3)) or (grado is not None and actual != grado):
                     resultado["con_otro_grado"].append({"placa": placa, "grado_actual": actual, "grado_nuevo": grado})
             else:
                 resultado["de_baja"].append({

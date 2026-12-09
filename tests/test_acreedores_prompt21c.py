@@ -128,7 +128,7 @@ def test_conteos_por_acreedor_y_combinados(cliente):
     _base(cliente)
     conteo = acreedores.contar()
     assert [(a["nombre"], a["n"]) for a in conteo] == [
-        ("Finandina", 3), ("Davivienda", 1), ("GM Financial", 1), ("RCI", 1), ("RGM sin acreedor", 1), ("Sin RGM", 2)]
+        ("Finandina", 3), ("Davivienda", 1), ("GM Financial", 1), ("RCI", 1), ("RGM sin acreedor", 1), ("Sin acreedor", 2)]
     filas, total = em.listar(em.filtros_desde(acreedor="Finandina"))
     assert total == 3 and {f["placa"] for f in filas} == {"FIN001", "FIN002", "FIN003"}
     # combinable con grado (FIN002 tiene 200 días -> grado 3)
@@ -168,7 +168,8 @@ def test_web_tarjetas_excel_vehiculos_y_equivalencias(cliente):
     _base(cliente)
     _login(cliente, "admin.acw")
     html = cliente.get("/gestion-masiva").text
-    assert "🏦 Por acreedor" in html and "Finandina <b>3</b>" in html and "Sin RGM <b>2</b>" in html
+    assert "🏦 Por acreedor" in html and "Finandina <b>3</b>" in html and "Sin acreedor <b>2</b>" in html
+    assert "3 por RGM" in html
     html = cliente.get("/gestion-masiva", params={"acreedor": "Finandina"}).text
     assert "Descargar Excel de Finandina" in html and "FIN001" in html and "RCI001" not in html
     r = cliente.get("/gestion-masiva/acreedor/excel", params={"acreedor": "Finandina"})

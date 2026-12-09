@@ -1001,11 +1001,14 @@ class BotTelegram:
             por_pagina = self.POR_PAGINA_ACREEDOR
             filas, total = acreedores.placas_de(clave, por_pagina, (pagina - 1) * por_pagina)
             paginas = max((total + por_pagina - 1) // por_pagina, 1)
+            elegido = next((a for a in lista if a["clave"] == clave), None)
+            detalle = acreedores.detalle_fuentes(elegido) if elegido else ""
             lineas = [f"🏦 <b>{_esc(acreedores.etiqueta(clave))}</b> · {total:,} placa(s)".replace(",", "."),
-                      f"Página {pagina} de {paginas}", ""]
+                      *([_esc(detalle)] if detalle else []), f"Página {pagina} de {paginas}", ""]
             for n, f in enumerate(filas, start=(pagina - 1) * por_pagina + 1):
                 lineas.append(f"{n}. <b>{_esc(_fmt_placa(f['placa']))}</b> · Grado {f['grado']}"
-                              + (f" · {_esc(f['vehiculo'])}" if f["vehiculo"] else ""))
+                              + (f" · {_esc(f['vehiculo'])}" if f["vehiculo"] else "")
+                              + (f" · {acreedores.SEGUN_CARGA}" if f.get("fuente") == "carga" else ""))
             navegacion = []
             if pagina > 1:
                 navegacion.append({"text": "◀", "callback_data": f"acre:v:{pagina - 1}:{clave_cb}"})

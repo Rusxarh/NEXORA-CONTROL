@@ -280,7 +280,9 @@ def anios_disponibles() -> list:
 
 _COLUMNAS_LISTA = f"""
     v.placa, v.fecha_ingreso, v.marca, v.linea, v.modelo, v.color, v.grado_asignado,
-    r.rgm_en, r.rgm_estado, r.acreedor_original, r.acreedor, r.judicial_en, r.procesos, r.procesos_financiera,
+    r.rgm_en, r.rgm_estado, r.acreedor_original, r.banco_original,
+    (CASE WHEN r.rgm_en IS NOT NULL THEN r.acreedor ELSE r.acreedor_carga END) AS acreedor,
+    (CASE WHEN r.rgm_en IS NULL AND r.acreedor_carga IS NOT NULL THEN 'carga' END) AS acreedor_fuente, r.judicial_en, r.procesos, r.procesos_financiera,
     r.error_en, r.error_texto, pr.revisada_en AS revisada_manual_en, pr.usuario_id AS revisada_por,
     {_EXPR_REVISADA} AS revisada
 """
@@ -731,7 +733,7 @@ def filas_excel(placas: list) -> list:
             camara.grado_efectivo(v.get("fecha_ingreso"), v.get("grado_asignado")) if v.get("fecha_ingreso") else "",
             vehiculo,
             (v.get("fecha_ingreso") or "")[:10],
-            acreedor_de_rgm(rgm) or v.get("banco") or "",
+            _acreedor_para_excel(placa, rgm, v),
             deudor.get("nombre") or v.get("deudor_nombre") or "",
             deudor.get("documento") or v.get("deudor_documento") or "",
             len(fin),
@@ -744,6 +746,16 @@ def filas_excel(placas: list) -> list:
             (snap_jud["creado_en"][:16] if snap_jud else ""),
         ])
     return filas
+
+
+def _acreedor_para_excel(placa: str, rgm: dict, v: dict) -> str:
+    """El del RGM (normalizado) o, sin RGM, el de la carga "(según carga)"."""
+    import acreedores
+
+    if db.obtener_ultimo_snapshot_por_fuente(placa, "RGM"):
+        return acreedores.normalizar(acreedor_de_rgm(rgm)) or ""
+    carga = acreedores.normalizar(v.get("banco"))
+    return acreedores.texto_acreedor(carga, "carga") or ""
 
 
 def generar_excel(placas: list, titulo: str = "Estudio masivo", columnas: Optional[list] = None,

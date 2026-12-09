@@ -31,8 +31,9 @@
     <label class="nx-cm-grado" id="nx-cm-grado-caja">
       <span>Grado de las placas</span>
       <select id="nx-cm-grado" class="input-field">
+        <option value="auto" selected>Automático (por tiempo)</option>
         {% for g in grados %}
-        <option value="{{ loop.index }}" {{ 'selected' if loop.first }}>{{ g }}</option>
+        <option value="{{ loop.index }}">{{ g }} (fijo)</option>
         {% endfor %}
       </select>
     </label>
@@ -137,7 +138,7 @@
   var TEXTOS = {
     cargar: {
       boton: 'CARGAR PLACAS', url: '/vehiculos/carga-masiva',
-      ayuda: 'Alta y actualización: las placas nuevas quedan activas con el grado elegido, que queda fijo (no cambia con los días). Las que estaban dadas de baja se preguntan una por una.'
+      ayuda: 'Alta y actualización: las placas nuevas quedan activas. Con «Automático» el grado va por tiempo (sube con los días); si eliges Grado 1, 2 o 3, ese grado queda fijo. Las que estaban dadas de baja se preguntan una por una.'
     },
     borrar: {
       boton: 'BORRAR PLACAS', url: '/gestion-masiva/baja',
@@ -328,12 +329,12 @@
         ['Nuevas', String(r.total_nuevas)],
         ['Ya activas (' + (extrasToken ? 'se actualizan con los datos del archivo' : 'se omiten') + ')', String(r.total_ya_activas)],
         ['Dadas de baja antes', String(r.total_de_baja) + (r.total_de_baja ? ' (se pregunta una por una)' : '')],
-        ['Grado', 'Grado ' + r.grado]
+        ['Grado', r.grado_texto]
       ];
       var cajaGrado = $('nx-cm-actualizar-caja');
       $('nx-cm-actualizar-grado').checked = false;
       cajaGrado.hidden = !r.total_con_otro_grado;
-      $('nx-cm-actualizar-texto').textContent = 'Actualizar su grado a ' + r.grado + ' (' +
+      $('nx-cm-actualizar-texto').textContent = 'Actualizar su grado a ' + r.grado_texto + ' (' +
         plural(r.total_con_otro_grado, 'placa activa tiene', 'placas activas tienen') + ' otro grado)';
       var nota = r.total_omitidos ? plural(r.total_omitidos, 'pedazo de texto omitido', 'pedazos de texto omitidos') + ' (no son placas).' : '';
       abrirModal(filas, nota, true, function () {
@@ -354,7 +355,7 @@
     enviar('/gestion-masiva/carga', datos, function (s) {
       var texto = 'Listo: ' + plural(s.nuevas, 'nueva', 'nuevas') + ' · ' + s.ya_existian + ' ya existían · ' +
         plural(s.reactivadas, 'reactivada', 'reactivadas') + ' · ' + plural(s.omitidas, 'omitida', 'omitidas') + '.';
-      if (s.grado_actualizado) texto += ' ' + plural(s.grado_actualizado, 'placa', 'placas') + ' con grado actualizado a ' + s.grado + '.';
+      if (s.grado_actualizado) texto += ' ' + plural(s.grado_actualizado, 'placa', 'placas') + ' con grado actualizado a ' + s.grado_texto + '.';
       resultado(texto + ' NEXCAM las recibe en su próxima sincronización. Quedó registrado en Auditoría.', false);
     });
   }

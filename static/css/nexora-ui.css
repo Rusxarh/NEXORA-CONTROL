@@ -789,3 +789,6 @@ body.nx-body .nx-cm-principal.nx-cm-peligro:hover:not(:disabled) { background: #
 .gm-cuerpo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
 @media (min-width: 1200px) { .gm-cuerpo { grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); align-items: start; } }
 .gm-cuerpo-lista { min-width: 0; }
+
+/* Prompt 21d: detalle "N por RGM · M según carga" en las tarjetas de acreedor */
+.gm-tarjeta-detalle { display: block; font-size: .68rem; opacity: .75; font-weight: 400; }

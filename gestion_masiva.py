@@ -284,7 +284,8 @@ def gestion_masiva_vista(
             "marcar_primeras": MARCAR_PRIMERAS,
             "motivos_baja": db.MOTIVOS_BAJA,
             "conteos": conteos,
-            "acreedores_tarjetas": estudio_masivo.contar_acreedores(f),
+            "acreedores_tarjetas": [{**a, "detalle": acreedores.detalle_fuentes(a)}
+                                    for a in estudio_masivo.contar_acreedores(f)],
             "acreedor_etiqueta": acreedores.etiqueta(f["acreedor"]) if f["acreedor"] else "",
             "estudio": estudio_masivo.progreso(activo["id"]) if activo else None,
             "aviso_fin": aviso_fin,
@@ -785,12 +786,19 @@ _EXTRAS_DE_ARCHIVO: dict = {}  # token -> {placa: campos extra del archivo}; los
 _MAXIMO_EXTRAS_GUARDADOS = 5
 
 
-def _grado_desde_form(grado: str) -> int:
-    try:
-        numero = int(str(grado).strip().replace("Grado", "").strip() or 1)
-    except ValueError:
-        numero = 1
-    return min(max(numero, 1), 3)
+GRADO_AUTOMATICO_TEXTO = "Automático (por tiempo)"
+
+
+def _grado_desde_form(grado: str) -> Optional[int]:
+    """Prompt 21d: "auto" (lo que viene por defecto) = None -> no se guarda
+    grado_asignado y la placa sube de grado con los días. Solo 1, 2 o 3
+    elegidos a mano quedan fijos."""
+    texto = str(grado or "").strip().lower().replace("grado", "").strip()
+    return int(texto) if texto in ("1", "2", "3") else None
+
+
+def texto_grado(grado: Optional[int]) -> str:
+    return f"Grado {grado}" if grado in (1, 2, 3) else GRADO_AUTOMATICO_TEXTO
 
 
 def _placas_para_carga(extraido: dict, incluir_motos: bool) -> tuple:
@@ -814,6 +822,7 @@ def revisar_carga(extraido: dict, grado: int, incluir_motos: bool, con_detalle: 
     return {
         "ok": True,
         "grado": grado,
+        "grado_texto": texto_grado(grado),
         "placas": carros,
         "motos": motos,
         "a_cargar": a_cargar,
@@ -836,7 +845,7 @@ def _resumen_carga_para_log(resumen: dict, grado: int, origen: str) -> str:
     nuevas = resumen["nuevas"]
     muestra = ", ".join(nuevas[:50]) + (f"… y {len(nuevas) - 50} más" if len(nuevas) > 50 else "")
     return (
-        f"Carga masiva ({origen}), Grado {grado}: {len(nuevas)} nuevas, {len(resumen['ya_existian'])} ya existían, "
+        f"Carga masiva ({origen}), {texto_grado(grado)}: {len(nuevas)} nuevas, {len(resumen['ya_existian'])} ya existían, "
         f"{len(resumen['reactivadas'])} reactivadas, {len(resumen['omitidas'])} omitidas, "
         f"{resumen['grado_actualizado']} con grado actualizado"
         + (f". Nuevas: {muestra}" if nuevas else ".")
@@ -930,6 +939,7 @@ def _trabajo_carga_en_segundo_plano(job_id: str, placas: list, grado: int, usuar
             "omitidas": len(resumen["omitidas"]),
             "grado_actualizado": resumen["grado_actualizado"],
             "grado": grado,
+            "grado_texto": texto_grado(grado),
         })
 
 
@@ -953,7 +963,7 @@ def vista_carga_unificada(request: Request, usuario_actual: dict, modo: str):
 @router.post("/gestion-masiva/carga/revisar")
 def revisar_carga_ruta(
     texto: str = Form(""),
-    grado: str = Form("1"),
+    grado: str = Form("auto"),
     incluir_motos: str = Form(""),
     detalle: str = Form(""),
     usuario_actual: dict = Depends(usuarios.requerir_admin),
@@ -967,7 +977,7 @@ def revisar_carga_ruta(
 @router.post("/gestion-masiva/carga/archivo")
 def archivo_carga_ruta(
     archivo: UploadFile = File(...),
-    grado: str = Form("1"),
+    grado: str = Form("auto"),
     incluir_motos: str = Form(""),
     usuario_actual: dict = Depends(usuarios.requerir_admin),
 ):
@@ -1010,7 +1020,7 @@ def archivo_carga_ruta(
 @router.post("/gestion-masiva/carga/aplicar")
 def aplicar_carga_ruta(
     texto: str = Form(""),
-    grado: str = Form("1"),
+    grado: str = Form("auto"),
     incluir_motos: str = Form(""),
     confirmar: str = Form(""),
     reactivar: str = Form(""),

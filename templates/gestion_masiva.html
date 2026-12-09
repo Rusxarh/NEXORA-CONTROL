@@ -139,7 +139,9 @@
     <div class="flex flex-wrap gap-2" id="gm-acreedores">
       <a href="{{ url_filtros(f, acreedor='') }}" class="gm-tarjeta {{ 'es-activa' if not f.acreedor }}">Todos</a>
       {% for a in acreedores_tarjetas %}
-      <a href="{{ url_filtros(f, acreedor=a.clave) }}" class="gm-tarjeta {{ 'es-activa' if f.acreedor == a.clave }}">{{ a.nombre }} <b>{{ '{:,}'.format(a.n).replace(',', '.') }}</b></a>
+      <a href="{{ url_filtros(f, acreedor=a.clave) }}" class="gm-tarjeta {{ 'es-activa' if f.acreedor == a.clave }}"{% if a.detalle %} title="{{ a.detalle }}"{% endif %}>
+        <span>{{ a.nombre }} <b>{{ '{:,}'.format(a.n).replace(',', '.') }}</b>{% if a.detalle %}<small class="gm-tarjeta-detalle">{{ a.detalle }}</small>{% endif %}</span>
+      </a>
       {% endfor %}
     </div>
   </div>

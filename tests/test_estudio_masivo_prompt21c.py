@@ -360,7 +360,7 @@ def test_excel_con_las_columnas_pedidas(cliente, eventos):
     assert list(filas[0]) == em.COLUMNAS_EXCEL
     datos = dict(zip(filas[0], filas[1]))
     assert datos["Placa"] == "XLS001"
-    assert datos["Acreedor"] == "BANCO FINANDINA S.A. BIC"
+    assert datos["Acreedor"] == "Finandina"  # Prompt 21d: normalizado
     assert datos["Deudor"] == "JUAN PEREZ" and datos["Documento"] == "79111222"
     assert datos["Procesos de la financiera"] == 1 and datos["Total procesos"] == 2
     assert datos["Radicado"] == "11001400300120260012300"  # texto, nunca número

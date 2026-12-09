@@ -166,7 +166,7 @@ def test_cargar_con_grado_resultado_y_un_solo_log(cliente):
     fin = _esperar(cliente, "carga", r["job_id"])
     assert fin["estado"] == "listo", fin
     assert fin["resumen"] == {"nuevas": 8, "ya_existian": 1, "reactivadas": 0, "omitidas": 0,
-                              "grado_actualizado": 0, "grado": 3}
+                              "grado_actualizado": 0, "grado": 3, "grado_texto": "Grado 3"}
 
     nueva = _vehiculo("ABC123")
     assert nueva["estado"] == "activo" and nueva["grado_asignado"] == 3
