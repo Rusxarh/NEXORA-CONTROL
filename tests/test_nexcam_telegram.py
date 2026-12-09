@@ -152,7 +152,10 @@ def test_quitar_placa_existente(bot):
     admin = _crear_usuario("Admin Tele4", "Admin", "admin.tele4", telegram_id=555444)
     db.insertar_placa("GHI789", "carro", admin["id"], None)
     bot._quitar(555444, admin["id"], "GHI789")
-    assert db.buscar_placa("GHI789")["estado"] == "baja"
+    # Prompt 21b: primero pregunta el motivo; todavía no la quita.
+    assert db.buscar_placa("GHI789")["estado"] == "activo"
+    botones = bot.llamadas[-1][1]["reply_markup"]["inline_keyboard"]
+    assert [b[0]["text"] for b in botones][:-1] == list(db.MOTIVOS_BAJA)
 
 
 def test_quitar_placa_inexistente(bot):

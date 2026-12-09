@@ -321,10 +321,14 @@ def alta_vehiculo(
 def dar_de_baja(
     placa: str = Form(...),
     observaciones: str = Form(""),
+    motivo: str = Form(""),
+    detalle: str = Form(""),
     confirmar: str = Form(""),
     usuario_actual: dict = Depends(usuarios.requerir_admin),
 ):
-    observaciones = observaciones.strip() or None
+    # Prompt 21b: el texto libre del formulario es el DETALLE de la baja
+    # (antes pisaba observaciones, que es por qué la placa está en la lista).
+    detalle = (detalle or observaciones).strip() or None
 
     # Prompt 6 punto 5: el botón "Dar de baja" ahora vive en la ficha del
     # vehículo (ya no en la fila de la tabla de Vehículos), así que tras
@@ -339,7 +343,10 @@ def dar_de_baja(
         return usuarios.redirigir_con_mensaje(volver, mensaje, "error")
 
     try:
-        db.cambiar_estado_a_baja(placa, usuario_actual["id"], observaciones)
+        if not motivo.strip():
+            raise db.ValorInvalidoError("Elige el motivo de la baja.")
+        db.cambiar_estado_a_baja(placa, usuario_actual["id"], motivo=motivo.strip(), detalle=detalle,
+                                 origen="Ficha")
         mensaje = f"La placa {placa} fue dada de baja correctamente."
         tipo = "exito"
     except db.RegistroNoEncontradoError as e:
@@ -756,6 +763,11 @@ def vehiculo_ficha_vista(
             "snapshot_judicial": snapshot_judicial,
             "judicial_datos": _datos_judicial_para_vista(snapshot_judicial, snapshot_rgm),
             "logs": db.listar_logs_de_placa(placa_normalizada) if vehiculo else [],
+            # Prompt 21b: quién/por qué de la baja y su historial.
+            "baja": (db.detalle_de_bajas([placa_normalizada]).get(placa_normalizada)
+                     if vehiculo and vehiculo["estado"] == "baja" else None),
+            "historial_estado": db.listar_historial_estado(placa_normalizada) if vehiculo else [],
+            "motivos_baja": db.MOTIVOS_BAJA,
             "mensaje": mensaje,
             "tipo_mensaje": tipo,
         },

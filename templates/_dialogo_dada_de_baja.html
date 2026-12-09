@@ -1,0 +1,92 @@
+{#
+  Prompt 21b: diálogo "Placa previamente dada de baja", compartido por
+  Carga masiva (modo CARGAR) y Reactivación masiva. Recorre las placas una
+  por una con quién la dio de baja, por qué, desde dónde y lo último que
+  se supo de ella (fechas ya en formato colombiano desde el servidor:
+  gestion_masiva.formatear_baja_para_dialogo).
+
+  Uso: NxDadaDeBaja.preguntar(lista, sugerencias, function (reactivar) {...})
+  donde `reactivar` = {PLACA: "motivo de reactivación" | ""} solo con las
+  confirmadas.
+#}
+<div id="nx-db" class="nx-cm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="nx-db-titulo">
+  <div class="card nx-cm-modal-caja">
+    <p class="nx-cm-sutil" id="nx-db-contador">Placa 1 de 1</p>
+    <h2 id="nx-db-titulo">Placa previamente dada de baja</h2>
+    <p><span class="nx-placa-co nx-cm-placa-grande" id="nx-db-placa">—</span></p>
+    <dl class="nx-cm-resumen nx-db-datos">
+      <dt>Dada de baja</dt><dd id="nx-db-fecha">—</dd>
+      <dt>Por</dt><dd id="nx-db-por">—</dd>
+      <dt>Motivo</dt><dd id="nx-db-motivo">—</dd>
+      <dt class="nx-db-detalle-fila">Detalle</dt><dd class="nx-db-detalle-fila" id="nx-db-detalle">—</dd>
+      <dt>Origen</dt><dd id="nx-db-origen">—</dd>
+      <dt>En la lista desde</dt><dd id="nx-db-ingreso">—</dd>
+      <dt>Última vez vista / fuente</dt><dd id="nx-db-fuente">—</dd>
+    </dl>
+    <p class="nx-db-aviso" id="nx-db-aviso" hidden></p>
+    <p class="nx-cm-pregunta">¿Volver a activarla?</p>
+    <label class="nx-db-razon">
+      <span>Motivo de reactivación (opcional)</span>
+      <input type="text" id="nx-db-razon" class="input-field" list="nx-db-sugerencias" maxlength="200"
+             placeholder="Ej.: El banco la volvió a pedir">
+      <datalist id="nx-db-sugerencias"></datalist>
+    </label>
+    <label class="nx-cm-check"><input type="checkbox" id="nx-db-todas"> Aplicar a todas las restantes</label>
+    <div class="nx-cm-modal-botones">
+      <button type="button" class="btn-secondary" id="nx-db-omitir">Omitir</button>
+      <button type="button" class="btn-primary" id="nx-db-confirmar">Confirmar</button>
+    </div>
+  </div>
+</div>
+<script>
+window.NxDadaDeBaja = (function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function preguntar(lista, sugerencias, alTerminar) {
+    var reactivar = {};
+    var i = 0;
+    if (!lista || !lista.length) { alTerminar(reactivar); return; }
+    var dl = $('nx-db-sugerencias');
+    dl.innerHTML = '';
+    (sugerencias || []).forEach(function (t) { var o = document.createElement('option'); o.value = t; dl.appendChild(o); });
+    $('nx-db-todas').checked = false;
+    $('nx-db-razon').value = '';
+    function mostrar() {
+      var d = lista[i];
+      $('nx-db-contador').textContent = 'Placa ' + (i + 1) + ' de ' + lista.length;
+      $('nx-db-placa').textContent = d.placa;
+      $('nx-db-fecha').textContent = d.dada_de_baja || '—';
+      $('nx-db-por').textContent = d.por || '—';
+      $('nx-db-motivo').textContent = d.motivo || '—';
+      $('nx-db-detalle').textContent = d.detalle || '';
+      document.querySelectorAll('.nx-db-detalle-fila').forEach(function (el) { el.hidden = !d.detalle; });
+      $('nx-db-origen').textContent = d.origen || '—';
+      $('nx-db-ingreso').textContent = d.en_lista_desde || '—';
+      $('nx-db-fuente').textContent = d.ultima_vista || 'Sin datos';
+      $('nx-db-aviso').textContent = d.aviso || '';
+      $('nx-db-aviso').hidden = !d.aviso;
+      $('nx-db').hidden = false;
+      $('nx-db-confirmar').focus();
+    }
+    function siguiente(confirmar) {
+      var todas = $('nx-db-todas').checked;
+      var razon = $('nx-db-razon').value.trim();
+      var hasta = todas ? lista.length : i + 1;
+      for (var k = i; k < hasta; k++) { if (confirmar) reactivar[lista[k].placa] = razon; }
+      i = hasta;
+      if (!todas) $('nx-db-razon').value = '';
+      if (i >= lista.length) {
+        $('nx-db').hidden = true;
+        $('nx-db-omitir').onclick = null;
+        $('nx-db-confirmar').onclick = null;
+        alTerminar(reactivar);
+        return;
+      }
+      mostrar();
+    }
+    $('nx-db-omitir').onclick = function () { siguiente(false); };
+    $('nx-db-confirmar').onclick = function () { siguiente(true); };
+    mostrar();
+  }
+  return { preguntar: preguntar };
+})();
+</script>

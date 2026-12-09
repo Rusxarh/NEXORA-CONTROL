@@ -292,3 +292,70 @@ def lotes(items: list, tamano: int = TAMANO_LOTE_CARGA_ARCHIVO):
     carga todo dos veces en memoria)."""
     for i in range(0, len(items), tamano):
         yield items[i:i + tamano]
+
+
+# ---------------------------------------------------------------------------
+# Prompt 21b: motivo de baja deducido de las palabras de un chat de WhatsApp
+# (o cualquier texto pegado). Solo se usa en el modo BORRAR: la placa cuya
+# línea dice CANCELAR / CAPTURADO / PAGÓ / INSOLVENCIA queda con ese motivo
+# y, como detalle, la línea del mensaje SIN nombres, cédulas ni teléfonos,
+# con la fecha del chat.
+# ---------------------------------------------------------------------------
+
+PALABRAS_MOTIVO_BAJA = (
+    # (expresión sobre el texto en mayúsculas y sin tildes, motivo)
+    (re.compile(r"\bYA FUE CAPTURAD[OA]\b|\bCAPTURAD[OA]S?\b|\bRECUPERAD[OA]S?\b"), "Capturado / Recuperado"),
+    (re.compile(r"\bPAGO\b|\bPAGARON\b|\bAL DIA\b"), "Pagó / Al día"),
+    (re.compile(r"\bINSOLVENCIA\b"), "Insolvencia"),
+    (re.compile(r"\bCANCELAR\b|\bCANCELAD[OA]S?\b|\bCANCELACION\b"), "Cancelada por el banco"),
+)
+
+# [2/12/26, 7:46 a. m.] Nombre: mensaje   (iPhone)
+# 2/12/26, 7:46 - Nombre: mensaje         (Android)
+_RE_LINEA_WHATSAPP = re.compile(
+    r"^\s*\[?(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<a>\d{2,4})[,\s]+\d{1,2}:\d{2}(?::\d{2})?"
+    r"(?:\s*[ap]\.?\s*m\.?)?\]?\s*(?:-\s*)?(?P<nombre>[^:]{1,60}):\s*(?P<msg>.*)$",
+    re.IGNORECASE,
+)
+_RE_DATOS_PERSONALES = re.compile(r"\b(?:C\.?\s?C\.?|CEDULA|CEL(?:ULAR)?|TEL(?:EFONO)?|NIT)\b[\s.:#]*[\d.\s]*|\+?\d[\d\s.-]{6,}\d",
+                                  re.IGNORECASE)
+
+
+def deducir_motivo_baja(texto: str) -> Optional[str]:
+    """Motivo de MOTIVOS_BAJA que dice el texto, o None."""
+    normal = _sin_tildes(texto or "").upper()
+    for patron, motivo in PALABRAS_MOTIVO_BAJA:
+        if patron.search(normal):
+            return motivo
+    return None
+
+
+def _limpiar_linea_chat(linea: str) -> tuple:
+    """(mensaje sin nombre/cédula/teléfono, fecha "dd/mm/aaaa" o None)."""
+    fecha = None
+    mensaje = linea
+    m = _RE_LINEA_WHATSAPP.match(linea)
+    if m:
+        anio = int(m.group("a"))
+        anio = anio + 2000 if anio < 100 else anio
+        fecha = f"{int(m.group('d')):02d}/{int(m.group('m')):02d}/{anio}"
+        mensaje = m.group("msg")
+    mensaje = _RE_DATOS_PERSONALES.sub(" ", mensaje)
+    mensaje = re.sub(r"\s+", " ", mensaje).strip(" -,;:")
+    return mensaje, fecha
+
+
+def extraer_bajas_de_texto(texto: str) -> dict:
+    """{placa: {"motivo", "detalle"}} para cada placa que aparece en una
+    línea con palabra de baja. Si una placa aparece en varias líneas, manda
+    la última (el chat va en orden)."""
+    resultado = {}
+    for linea in (texto or "").splitlines():
+        motivo = deducir_motivo_baja(linea)
+        if not motivo:
+            continue
+        mensaje, fecha = _limpiar_linea_chat(linea)
+        detalle = f'"{mensaje[:200]}"' + (f" (chat del {fecha})" if fecha else "")
+        for placa in extraer_placas(linea)["placas"]:
+            resultado[placa] = {"motivo": motivo, "detalle": detalle}
+    return resultado

@@ -215,7 +215,8 @@ def test_aplicar_con_confirmacion_y_barra_de_avance(cliente):
     _login_web(cliente, "admin.web4")
     _cargar(admin, "AAA111", "BBB222")
 
-    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111\nBBB222", "confirmar": "SI"})
+    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111\nBBB222", "confirmar": "SI",
+                                                             "motivo": "Pagó / Al día"})
     trabajo = _esperar(cliente, "baja", r.json()["job_id"])
 
     assert trabajo["estado"] == "listo"
@@ -251,7 +252,7 @@ def test_operador_no_puede_dar_de_baja(cliente):
                      username="operador.bm", password_hash=usuarios.hash_password(CLAVE))
     cliente.post("/login", data={"username": "operador.bm", "password": CLAVE}, follow_redirects=False)
 
-    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111", "confirmar": "SI"},
+    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111", "confirmar": "SI", "motivo": "Duplicada"},
                      follow_redirects=False)
 
     assert r.status_code in (302, 303, 401, 403)

@@ -76,6 +76,8 @@
   </section>
 </div>
 
+{% if operacion == 'reactivacion' %}{% include "_dialogo_dada_de_baja.html" %}{% endif %}
+
 <!-- Confirmación con el conteo real -->
 <div id="modal-confirmar" class="hidden fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
   <div class="card max-w-lg w-full space-y-4">
@@ -219,11 +221,31 @@
       .catch(function () { setTimeout(function () { vigilar(jobId); }, POLL_MS); });
   }
 
+  // Prompt 21b: antes de reactivar, cada placa pasa por el diálogo
+  // "Placa previamente dada de baja" (quién, por qué, motivo de reactivación).
   document.getElementById('modal-confirmar-boton').addEventListener('click', function () {
     modal.classList.add('hidden');
+    if (OPERACION !== 'reactivacion' || !window.NxDadaDeBaja) { enviar(caja.value, ''); return; }
     var datos = new FormData();
     datos.append('texto', caja.value);
+    datos.append('detalle', '1');
+    fetch(BASE + '/revisar', { method: 'POST', body: datos })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) { mostrarResultado('No se pudo revisar.', true); return; }
+        NxDadaDeBaja.preguntar(r.de_baja || [], {{ sugerencias_reactivacion|tojson }}, function (reactivar) {
+          var placas = Object.keys(reactivar);
+          if (!placas.length) { mostrarResultado('No se reactivó ninguna placa (todas omitidas).', false); return; }
+          enviar(placas.join('\n'), JSON.stringify(reactivar));
+        });
+      });
+  });
+
+  function enviar(texto, motivosJson) {
+    var datos = new FormData();
+    datos.append('texto', texto);
     datos.append('confirmar', 'SI');
+    if (motivosJson) datos.append('motivos_json', motivosJson);
     elProgresoTexto.textContent = 'Guardando copia de la base y empezando…';
     elProgresoBarra.removeAttribute('value');
     elProgreso.classList.remove('hidden');
@@ -234,7 +256,7 @@
         vigilar(r.job_id);
       })
       .catch(function () { elProgreso.classList.add('hidden'); mostrarResultado('No se pudo aplicar (sin conexión).', true); });
-  });
+  }
 
   // Archivo: sus placas se escriben en la caja y sigue el mismo camino.
   var zona = document.getElementById('zona-archivo');

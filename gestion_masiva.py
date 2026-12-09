@@ -528,9 +528,15 @@ def _resumen_para_log(operacion: str, resumen: dict, origen: str) -> str:
 
 
 def ejecutar_operacion_masiva(placas: list, operacion: str, usuario_id: int, origen: str = "web",
-                              al_avanzar=None) -> dict:
+                              al_avanzar=None, motivo: str = None, detalle: str = None,
+                              por_placa: dict = None) -> dict:
     """Lógica pura (sin HTTP): copia de la base, lotes, un único log.
-    `al_avanzar(procesadas)` se llama después de cada lote."""
+    `al_avanzar(procesadas)` se llama después de cada lote.
+    Prompt 21b: `motivo`/`detalle` del lote (baja) y `por_placa` =
+    {placa: {"motivo", "detalle", "origen"}} (motivo deducido del chat, o
+    motivo de reactivación de cada placa)."""
+    if operacion == "baja" and motivo is not None:
+        motivo = db.validar_motivo_baja(motivo)
     resumen = {"aplicables": [], "ya_estaban": [], "no_existen": []}
     if not placas:
         return resumen
@@ -539,24 +545,38 @@ def ejecutar_operacion_masiva(placas: list, operacion: str, usuario_id: int, ori
     procesadas = 0
     for i in range(0, len(placas), TAMANO_LOTE_OPERACION_MASIVA):
         lote = placas[i:i + TAMANO_LOTE_OPERACION_MASIVA]
-        parcial = db.aplicar_operacion_masiva(lote, operacion)
+        parcial = db.aplicar_operacion_masiva(lote, operacion, usuario_id=usuario_id, motivo=motivo,
+                                              detalle=detalle, por_placa=por_placa)
         for clave in resumen:
             resumen[clave].extend(parcial[clave])
         procesadas += len(lote)
         if al_avanzar:
             al_avanzar(procesadas)
-    db.registrar_log(usuario_id, TEXTOS_OPERACION[operacion]["accion_log"], None,
-                     _resumen_para_log(operacion, resumen, origen))
+    texto_log = _resumen_para_log(operacion, resumen, origen)
+    if operacion == "baja":
+        deducidas = [p for p in resumen["aplicables"] if p in (por_placa or {})]
+        texto_log += f" Motivo: {motivo or db.SIN_MOTIVO_BAJA}" + (f" · Detalle: {detalle}" if detalle else "")
+        if deducidas:
+            texto_log += f" · {len(deducidas)} con el motivo tomado del mensaje (Importación WhatsApp)"
+    else:
+        con_motivo = {p: (por_placa or {}).get(p, {}).get("motivo") for p in resumen["aplicables"]}
+        motivos = sorted({m for m in con_motivo.values() if m})
+        if motivos:
+            texto_log += " Motivo de reactivación: " + " / ".join(motivos)
+    db.registrar_log(usuario_id, TEXTOS_OPERACION[operacion]["accion_log"], None, texto_log,
+                     motivo=motivo if operacion == "baja" else None)
     return resumen
 
 
-def _trabajo_en_segundo_plano(job_id: str, placas: list, operacion: str, usuario_id: int):
+def _trabajo_en_segundo_plano(job_id: str, placas: list, operacion: str, usuario_id: int,
+                              motivo: str = None, detalle: str = None, por_placa: dict = None):
     def al_avanzar(procesadas):
         with _LOCK_TRABAJOS_OPERACION_MASIVA:
             _TRABAJOS_OPERACION_MASIVA[job_id]["procesadas"] = procesadas
 
     try:
-        resumen = ejecutar_operacion_masiva(placas, operacion, usuario_id, "web", al_avanzar)
+        resumen = ejecutar_operacion_masiva(placas, operacion, usuario_id, "web", al_avanzar,
+                                            motivo=motivo, detalle=detalle, por_placa=por_placa)
     except Exception as e:
         with _LOCK_TRABAJOS_OPERACION_MASIVA:
             _TRABAJOS_OPERACION_MASIVA[job_id].update(estado="error", error=str(e))
@@ -567,6 +587,60 @@ def _trabajo_en_segundo_plano(job_id: str, placas: list, operacion: str, usuario
             "ya_estaban": len(resumen["ya_estaban"]),
             "no_existen": len(resumen["no_existen"]),
         })
+
+
+# ---------------------------------------------------------------------------
+# Prompt 21b: diálogo "Placa previamente dada de baja" (Carga masiva y
+# Reactivación) -- quién, por qué, desde dónde, con fechas colombianas.
+# ---------------------------------------------------------------------------
+
+SUGERENCIAS_REACTIVACION = ("El banco la volvió a pedir", "Se dio de baja por error", "Nuevo proceso")
+
+
+def _solo_fecha(valor) -> str:
+    from templates import fecha_co
+
+    texto = fecha_co(valor)
+    return texto.split(",")[0] if texto and texto != "—" else "—"
+
+
+def formatear_baja_para_dialogo(d: dict) -> dict:
+    """De db.detalle_de_bajas a lo que muestra el diálogo, ya en formato
+    colombiano (09/12/2026, 4:22 a. m.), nunca ISO."""
+    from templates import fecha_co
+
+    fuentes = d.get("fuentes") or {}
+    orden = ("RGM", "Rama Judicial", "NEXCAM", "Telegram")
+    partes = []
+    for fuente in sorted(fuentes, key=lambda f: fuentes[f], reverse=True):
+        conector = " del " if fuente in ("RGM", "Rama Judicial") else " "
+        partes.append(f"{fuente}{conector}{_solo_fecha(fuentes[fuente])}")
+    partes.sort(key=lambda t: next((i for i, f in enumerate(orden) if t.startswith(f)), 9))
+    motivo = d.get("baja_motivo") or db.SIN_MOTIVO_BAJA
+    por = d.get("baja_por") or (d.get("baja_origen") if d.get("baja_origen") in ("Sistema", "Importación WhatsApp", "NEXDOC") else None)
+    return {
+        "placa": d["placa"],
+        "dada_de_baja": fecha_co(d.get("fecha_baja")),
+        "por": por or "Sin registro",
+        "motivo": motivo,
+        "detalle": d.get("baja_detalle") or "",
+        "origen": d.get("baja_origen") or "Sin registro",
+        "en_lista_desde": _solo_fecha(d.get("fecha_ingreso")),
+        "ultima_vista": " · ".join(partes) if partes else "Sin datos",
+        "aviso": db.MOTIVOS_BAJA_CON_AVISO.get(motivo, ""),
+    }
+
+
+def _motivos_reactivacion(motivos_json: str) -> dict:
+    """{"PLACA": "motivo", ...} del navegador -> por_placa de
+    db.aplicar_operacion_masiva. Texto libre, recortado."""
+    try:
+        datos = json.loads(motivos_json or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(datos, dict):
+        return {}
+    return {str(p).strip().upper(): {"motivo": (str(m or "").strip()[:200] or None)} for p, m in datos.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -623,7 +697,9 @@ def revisar_carga(extraido: dict, grado: int, incluir_motos: bool, con_detalle: 
         "total_ya_activas": len(clasificadas["ya_activas"]),
         "con_otro_grado": clasificadas["con_otro_grado"][:MAXIMO_EN_LISTA],
         "total_con_otro_grado": len(clasificadas["con_otro_grado"]),
-        "de_baja": de_baja if con_detalle else [d["placa"] for d in de_baja[:MAXIMO_EN_LISTA]],
+        "de_baja": ([formatear_baja_para_dialogo(d) for d in de_baja] if con_detalle
+                    else [d["placa"] for d in de_baja[:MAXIMO_EN_LISTA]]),
+        "sugerencias_reactivacion": SUGERENCIAS_REACTIVACION,
         "total_de_baja": len(de_baja),
     }
 
@@ -654,7 +730,9 @@ def ejecutar_carga_masiva(placas: list, grado: int, usuario_id: int, reactivar=(
     import carga_archivos
 
     extras = extras or {}
-    reactivar = set(reactivar)
+    # `reactivar`: placas, o {placa: motivo de reactivación} (Prompt 21b).
+    motivos_reactivar = dict(reactivar) if isinstance(reactivar, dict) else {p: None for p in reactivar}
+    reactivar = set(motivos_reactivar)
     resumen = {"nuevas": [], "ya_existian": [], "reactivadas": [], "omitidas": [], "grado_actualizado": 0}
     if not placas:
         return resumen
@@ -665,7 +743,9 @@ def ejecutar_carga_masiva(placas: list, grado: int, usuario_id: int, reactivar=(
         lote = placas[i:i + TAMANO_LOTE_CARGA]
         clasificadas = db.clasificar_placas_para_carga(lote, grado)
         de_baja = [d["placa"] for d in clasificadas["de_baja"]]
-        reactivadas = db.aplicar_operacion_masiva([p for p in de_baja if p in reactivar], "reactivacion")["aplicables"]
+        reactivadas = db.aplicar_operacion_masiva(
+            [p for p in de_baja if p in reactivar], "reactivacion", usuario_id=usuario_id, origen="Carga masiva",
+            por_placa={p: {"motivo": motivos_reactivar.get(p)} for p in de_baja if p in reactivar})["aplicables"]
         omitir = set(de_baja) - set(reactivadas)
         items = []
         for placa in lote:
@@ -687,7 +767,11 @@ def ejecutar_carga_masiva(placas: list, grado: int, usuario_id: int, reactivar=(
         procesadas += len(lote)
         if al_avanzar:
             al_avanzar(procesadas)
-    db.registrar_log(usuario_id, "CARGA_MASIVA", None, _resumen_carga_para_log(resumen, grado, origen))
+    texto_log = _resumen_carga_para_log(resumen, grado, origen)
+    motivos = sorted({motivos_reactivar.get(p) for p in resumen["reactivadas"]} - {None})
+    if motivos:
+        texto_log += " Motivo de reactivación: " + " / ".join(motivos)
+    db.registrar_log(usuario_id, "CARGA_MASIVA", None, texto_log)
     try:
         import vehiculos
 
@@ -732,6 +816,7 @@ def vista_carga_unificada(request: Request, usuario_actual: dict, modo: str):
             "usuario_actual": usuario_actual,
             "modo": modo,
             "grados": db.GRADOS_OPERATIVOS,
+            "motivos_baja": db.MOTIVOS_BAJA,
             "ruta_activa": "gestion_masiva",
         },
     )
@@ -813,7 +898,10 @@ def aplicar_carga_ruta(
     if not placas:
         return JSONResponse({"ok": False, "error": "No se encontró ninguna placa válida."}, status_code=400)
     numero_grado = _grado_desde_form(grado)
-    a_reactivar = carga_archivos.extraer_placas(reactivar)["placas"]
+    if reactivar.strip().startswith("{"):
+        a_reactivar = {p: d["motivo"] for p, d in _motivos_reactivacion(reactivar).items()}
+    else:
+        a_reactivar = carga_archivos.extraer_placas(reactivar)["placas"]
     with _LOCK_TRABAJOS_OPERACION_MASIVA:
         extras = _EXTRAS_DE_ARCHIVO.get(extras_token, {}) if extras_token else {}
 
@@ -851,6 +939,7 @@ def _vista_operacion_masiva(request: Request, usuario_actual: dict, operacion: s
             "usuario_actual": usuario_actual,
             "operacion": operacion,
             "textos": TEXTOS_OPERACION[operacion],
+            "sugerencias_reactivacion": SUGERENCIAS_REACTIVACION,
             "ruta_activa": "gestion_masiva",
         },
     )
@@ -860,13 +949,36 @@ def _vista_operacion_masiva(request: Request, usuario_actual: dict, operacion: s
 def revisar_operacion_masiva(
     operacion: str,
     texto: str = Form(""),
+    texto_original: str = Form(""),
+    detalle: str = Form(""),
     usuario_actual: dict = Depends(usuarios.requerir_admin),
 ):
     import carga_archivos
 
     if not _operacion_valida(operacion):
         return _no_encontrada()
-    return revisar_placas_para_operacion(carga_archivos.extraer_placas(texto), operacion)
+    respuesta = revisar_placas_para_operacion(carga_archivos.extraer_placas(texto), operacion)
+    if operacion == "reactivacion" and detalle == "1":
+        # Prompt 21b: el diálogo "Placa previamente dada de baja" recorre
+        # todas las que se reactivarían, con quién/motivo/origen.
+        aplicables = db.clasificar_placas_para_operacion(respuesta["placas"], operacion)["aplicables"]
+        detalles = db.detalle_de_bajas(aplicables)
+        respuesta["de_baja"] = [formatear_baja_para_dialogo({"placa": p, **detalles.get(p, {})})
+                                for p in aplicables]
+    if operacion == "baja":
+        deducidas = carga_archivos.extraer_bajas_de_texto(texto_original or texto)
+        aplicables = set(db.clasificar_placas_para_operacion(respuesta["placas"], operacion)["aplicables"])
+        con_motivo = {p: d for p, d in deducidas.items() if p in aplicables}
+        respuesta["total_con_motivo_del_mensaje"] = len(con_motivo)
+        respuesta["motivos_del_mensaje"] = _contar_motivos(con_motivo)
+    return respuesta
+
+
+def _contar_motivos(por_placa: dict) -> dict:
+    cuenta = {}
+    for d in por_placa.values():
+        cuenta[d["motivo"]] = cuenta.get(d["motivo"], 0) + 1
+    return cuenta
 
 
 @router.post("/gestion-masiva/{operacion}/archivo")
@@ -895,6 +1007,10 @@ def aplicar_operacion_masiva_ruta(
     operacion: str,
     texto: str = Form(""),
     confirmar: str = Form(""),
+    motivo: str = Form(""),
+    detalle: str = Form(""),
+    texto_original: str = Form(""),
+    motivos_json: str = Form(""),
     usuario_actual: dict = Depends(usuarios.requerir_admin),
 ):
     import carga_archivos
@@ -908,6 +1024,20 @@ def aplicar_operacion_masiva_ruta(
     placas = carga_archivos.extraer_placas(texto)["placas"]
     if not placas:
         return JSONResponse({"ok": False, "error": "No se encontró ninguna placa."}, status_code=400)
+    por_placa = None
+    motivo_lote = None
+    if operacion == "baja":
+        # Prompt 21b: un motivo para todo el lote (obligatorio); las placas
+        # cuya línea del mensaje dice el motivo (CANCELAR, CAPTURADO...)
+        # quedan con ese motivo y la línea como detalle.
+        try:
+            motivo_lote = db.validar_motivo_baja(motivo)
+        except db.ValorInvalidoError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        por_placa = {p: {**d, "origen": "Importación WhatsApp"}
+                     for p, d in carga_archivos.extraer_bajas_de_texto(texto_original or texto).items()}
+    elif motivos_json:
+        por_placa = _motivos_reactivacion(motivos_json)
 
     job_id = uuid.uuid4().hex
     with _LOCK_TRABAJOS_OPERACION_MASIVA:
@@ -917,7 +1047,7 @@ def aplicar_operacion_masiva_ruta(
         }
     threading.Thread(
         target=_trabajo_en_segundo_plano,
-        args=(job_id, placas, operacion, usuario_actual["id"]),
+        args=(job_id, placas, operacion, usuario_actual["id"], motivo_lote, detalle.strip() or None, por_placa),
         daemon=True,
     ).start()
     return {"ok": True, "job_id": job_id}

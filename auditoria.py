@@ -45,10 +45,11 @@ def listar_logs_filtrados(
     placa: Optional[str] = None,
     usuario_id: Optional[int] = None,
     limite: int = 100,
+    motivo: Optional[str] = None,
 ):
-    """Aplica los tres filtros soportados por la vista de auditoría:
-    por placa, por usuario_id y por límite de resultados."""
-    return db.listar_logs(placa=placa, usuario_id=usuario_id, limite=limite)
+    """Filtros de la vista de auditoría: placa, usuario_id, motivo de baja
+    (Prompt 21b) y límite de resultados."""
+    return db.listar_logs(placa=placa, usuario_id=usuario_id, limite=limite, motivo=motivo)
 
 
 @router.get("/auditoria")
@@ -65,6 +66,7 @@ def auditoria_vista(
     placa: str = "",
     usuario_id: str = "",
     limite: int = 100,
+    motivo: str = "",
 ):
     usuario_id_filtro = int(usuario_id) if usuario_id.strip().isdigit() else None
 
@@ -72,6 +74,7 @@ def auditoria_vista(
         placa=placa.strip() or None,
         usuario_id=usuario_id_filtro,
         limite=limite,
+        motivo=motivo.strip() or None,
     )
 
     return templates.TemplateResponse(
@@ -83,6 +86,8 @@ def auditoria_vista(
             "placa": placa,
             "usuario_id": usuario_id,
             "limite": limite,
+            "motivo": motivo,
+            "motivos_baja": (*db.MOTIVOS_BAJA, db.SIN_MOTIVO_BAJA),
             "usuario_actual": usuario_actual,
             "ruta_activa": "auditoria",
         },

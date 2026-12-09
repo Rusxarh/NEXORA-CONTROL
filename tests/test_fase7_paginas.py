@@ -139,7 +139,7 @@ def test_baja_vive_en_la_ficha_y_vuelve_a_ella_tras_confirmar(cliente):
 
     r_baja = cliente.post(
         "/vehiculos/baja",
-        data={"placa": "MNO654", "confirmar": "SI"},
+        data={"placa": "MNO654", "confirmar": "SI", "motivo": "Capturado / Recuperado"},  # Prompt 21b: motivo obligatorio
         follow_redirects=False,
     )
     assert r_baja.status_code == 303

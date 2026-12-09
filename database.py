@@ -22,6 +22,25 @@ DB_PATH = Path(__file__).parent / "MasterPlacas.db"
 # Valores permitidos (se validan en Python porque SQLite no tiene ENUM nativo)
 TIPOS_VEHICULO = ("carro", "moto")
 ESTADOS_VEHICULO = ("activo", "baja")
+
+# Prompt 21b: por qué se dio de baja una placa (lista fija + Otro) y desde
+# dónde. "Sin motivo registrado" solo para las bajas de antes de este cambio.
+MOTIVOS_BAJA = (
+    "Pagó / Al día",
+    "Capturado / Recuperado",
+    "Cancelada por el banco",
+    "Insolvencia",
+    "Error de carga / placa mal escrita",
+    "Duplicada",
+    "Otro",
+)
+SIN_MOTIVO_BAJA = "Sin motivo registrado"
+ORIGENES_BAJA = ("Ficha", "Baja masiva", "Telegram", "Importación WhatsApp", "NEXDOC", "Sistema")
+# Motivos que merecen el aviso "Ojo" antes de reactivar.
+MOTIVOS_BAJA_CON_AVISO = {
+    "Capturado / Recuperado": "Ojo: se dio de baja porque ya fue capturada / recuperada.",
+    "Pagó / Al día": "Ojo: se dio de baja porque el deudor pagó / está al día.",
+}
 ROLES_USUARIO = ("Admin", "Operador")
 ESTADOS_USUARIO = ("activo", "inactivo")
 
@@ -913,6 +932,101 @@ def _migrar_grado_asignado():
         conn.execute("ALTER TABLE vehiculos ADD COLUMN grado_asignado INTEGER")
 
 
+def _migrar_motivo_baja():
+    """
+    Prompt 21b (migración aditiva, copia de la base antes, solo la vez que
+    hay algo que agregar):
+    - vehiculos: baja_motivo, baja_detalle, baja_usuario_id, baja_origen.
+    - logs_auditoria.motivo (para mostrar y filtrar en Auditoría).
+    - tabla historial_estado_placa: cada baja y reactivación de cada placa
+      con quién, cuándo, motivo, detalle y origen (la Baja masiva deja UN
+      solo log en Auditoría; el historial por placa vive aquí).
+    Las bajas de ANTES de este cambio se completan desde logs_auditoria
+    (BAJA_PLACA por placa; BAJA_MASIVA por la hora) con motivo "Sin motivo
+    registrado". Ese relleno NO toca actualizado_en (se apaga el trigger
+    mientras tanto): los teléfonos no tienen nada nuevo que recibir.
+    """
+    with get_connection() as conn:
+        col_v = {f["name"] for f in conn.execute("PRAGMA table_info(vehiculos)")}
+        col_l = {f["name"] for f in conn.execute("PRAGMA table_info(logs_auditoria)")}
+        tablas = {f["name"] for f in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        faltan_v = [c for c in ("baja_motivo", "baja_detalle", "baja_usuario_id", "baja_origen") if c not in col_v]
+        falta_l = "motivo" not in col_l
+        falta_t = "historial_estado_placa" not in tablas
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not (faltan_v or falta_l or falta_t):
+        return
+    if hay_filas:
+        respaldar_base("antes-motivo-baja-prompt21b")
+    with get_connection() as conn:
+        for columna in faltan_v:
+            tipo = "INTEGER" if columna == "baja_usuario_id" else "TEXT"
+            conn.execute(f"ALTER TABLE vehiculos ADD COLUMN {columna} {tipo}")
+        if falta_l:
+            conn.execute("ALTER TABLE logs_auditoria ADD COLUMN motivo TEXT")
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS historial_estado_placa (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                placa       TEXT NOT NULL,
+                accion      TEXT NOT NULL CHECK (accion IN ('BAJA', 'REACTIVACION')),
+                motivo      TEXT,
+                detalle     TEXT,
+                usuario_id  INTEGER,
+                origen      TEXT,
+                fecha       TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_historial_estado_placa ON historial_estado_placa (placa, fecha);
+        """)
+    if "baja_motivo" in faltan_v:
+        _completar_bajas_viejas()
+
+
+def _completar_bajas_viejas():
+    """Bajas hechas antes del Prompt 21b: quién (desde Auditoría), origen y
+    "Sin motivo registrado". Ver _migrar_motivo_baja."""
+    with get_connection() as conn:
+        conn.execute("DROP TRIGGER IF EXISTS trg_vehiculos_actualizado_cambio")
+        try:
+            # 1) Baja individual: el último BAJA_PLACA de la placa.
+            for f in conn.execute(
+                """SELECT l.placa_afectada AS placa, l.usuario_id, l.observaciones, l.fecha_hora
+                   FROM logs_auditoria l
+                   WHERE l.accion = 'BAJA_PLACA' AND l.placa_afectada IS NOT NULL
+                   ORDER BY l.fecha_hora""").fetchall():
+                origen = "Telegram" if "telegram" in (f["observaciones"] or "").lower() else "Ficha"
+                conn.execute(
+                    """INSERT INTO historial_estado_placa (placa, accion, motivo, detalle, usuario_id, origen, fecha)
+                       VALUES (?, 'BAJA', ?, ?, ?, ?, ?)""",
+                    (f["placa"], SIN_MOTIVO_BAJA, f["observaciones"], f["usuario_id"], origen, f["fecha_hora"]))
+                conn.execute(
+                    """UPDATE vehiculos SET baja_motivo = ?, baja_usuario_id = ?, baja_origen = ?
+                       WHERE placa = ? AND estado = 'baja' AND ? >= datetime(fecha_baja, '-1 minutes')""",
+                    (SIN_MOTIVO_BAJA, f["usuario_id"], origen, f["placa"], f["fecha_hora"]))
+            # 2) Baja masiva: un solo log sin placa, escrito al terminar el
+            #    lote -- se toma el primero dentro de los 30 min siguientes.
+            for v in conn.execute(
+                """SELECT placa, fecha_baja FROM vehiculos
+                   WHERE estado = 'baja' AND baja_usuario_id IS NULL AND fecha_baja IS NOT NULL""").fetchall():
+                log = conn.execute(
+                    """SELECT usuario_id, fecha_hora FROM logs_auditoria
+                       WHERE accion = 'BAJA_MASIVA' AND fecha_hora >= ?
+                         AND fecha_hora <= datetime(?, '+30 minutes')
+                       ORDER BY fecha_hora LIMIT 1""", (v["fecha_baja"], v["fecha_baja"])).fetchone()
+                if log:
+                    conn.execute(
+                        """INSERT INTO historial_estado_placa (placa, accion, motivo, usuario_id, origen, fecha)
+                           VALUES (?, 'BAJA', ?, ?, 'Baja masiva', ?)""",
+                        (v["placa"], SIN_MOTIVO_BAJA, log["usuario_id"], v["fecha_baja"]))
+                    conn.execute(
+                        """UPDATE vehiculos SET baja_motivo = ?, baja_usuario_id = ?, baja_origen = 'Baja masiva'
+                           WHERE placa = ?""", (SIN_MOTIVO_BAJA, log["usuario_id"], v["placa"]))
+            # 3) El resto de bajas: sin registro de quién.
+            conn.execute("UPDATE vehiculos SET baja_motivo = ? WHERE estado = 'baja' AND baja_motivo IS NULL",
+                         (SIN_MOTIVO_BAJA,))
+        finally:
+            conn.executescript(TRIGGERS_ACTUALIZADO_EN_SQL)
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -943,6 +1057,7 @@ def inicializar_db():
         _migrar_prioridad_rgm_cola(conn)
     _migrar_actualizado_en_vehiculos()
     _migrar_grado_asignado()
+    _migrar_motivo_baja()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()
@@ -1396,12 +1511,35 @@ def resumen_camara_operadores():
         return dict(fila)
 
 
-def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None):
+def validar_motivo_baja(motivo: str) -> str:
+    motivo = (motivo or "").strip()
+    if motivo not in MOTIVOS_BAJA:
+        raise ValorInvalidoError("Elige el motivo de la baja.")
+    return motivo
+
+
+def _registrar_historial_estado(conn, placa: str, accion: str, motivo, detalle, usuario_id, origen):
+    conn.execute(
+        """INSERT INTO historial_estado_placa (placa, accion, motivo, detalle, usuario_id, origen)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (placa, accion, motivo, detalle, usuario_id, origen))
+
+
+def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None, motivo: str = None,
+                          detalle: str = None, origen: str = "Ficha"):
     """
     Da de baja una placa. Requiere confirmación manual del usuario que llama
     a esta función (no se invoca automáticamente desde ningún proceso).
+    Prompt 21b: guarda motivo (de MOTIVOS_BAJA), detalle, quién y origen
+    en la placa, en su historial y en el log BAJA_PLACA. `observaciones`
+    (el motivo por el que la placa ESTÁ en la lista) ya no se pisa con el
+    texto de la baja salvo que el llamador lo pida explícitamente.
     """
     placa = placa.strip().upper()
+    motivo = validar_motivo_baja(motivo) if motivo is not None else SIN_MOTIVO_BAJA
+    detalle = (detalle or "").strip() or None
+    if origen not in ORIGENES_BAJA:
+        raise ValorInvalidoError(f"Origen de baja inválido: {origen}")
 
     with get_connection() as conn:
         actual = conn.execute(
@@ -1413,8 +1551,9 @@ def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None
             raise ValorInvalidoError(f"La placa {placa} ya está dada de baja")
 
         campos = ["estado = 'baja'", "fecha_baja = datetime('now', 'localtime')",
-                  "actualizado_en = datetime('now', 'localtime')"]
-        params = []
+                  "actualizado_en = datetime('now', 'localtime')",
+                  "baja_motivo = ?", "baja_detalle = ?", "baja_usuario_id = ?", "baja_origen = ?"]
+        params = [motivo, detalle, usuario_id, origen]
         if observaciones is not None:
             campos.append("observaciones = ?")
             params.append(observaciones)
@@ -1423,7 +1562,40 @@ def cambiar_estado_a_baja(placa: str, usuario_id: int, observaciones: str = None
         conn.execute(
             f"UPDATE vehiculos SET {', '.join(campos)} WHERE placa = ?", params
         )
-        _registrar_log(conn, usuario_id, "BAJA_PLACA", placa, observaciones)
+        _registrar_historial_estado(conn, placa, "BAJA", motivo, detalle, usuario_id, origen)
+        _registrar_log(conn, usuario_id, "BAJA_PLACA", placa, detalle or observaciones, motivo=motivo)
+
+
+def reactivar_placa(placa: str, usuario_id: int, motivo: str = None, origen: str = "Ficha"):
+    """Reactiva UNA placa dada de baja (conserva fecha de ingreso). El
+    motivo de reactivación es libre y opcional; queda en el historial y en
+    Auditoría (REACTIVACION_PLACA)."""
+    placa = placa.strip().upper()
+    motivo = (motivo or "").strip() or None
+    with get_connection() as conn:
+        actual = conn.execute("SELECT estado FROM vehiculos WHERE placa = ?", (placa,)).fetchone()
+        if not actual:
+            raise RegistroNoEncontradoError(f"La placa {placa} no existe")
+        if actual["estado"] != "baja":
+            raise ValorInvalidoError(f"La placa {placa} no está dada de baja")
+        conn.execute(
+            f"""UPDATE vehiculos SET estado = 'activo', fecha_baja = NULL, {_LIMPIAR_BAJA},
+                actualizado_en = datetime('now', 'localtime') WHERE placa = ?""", (placa,))
+        _registrar_historial_estado(conn, placa, "REACTIVACION", motivo, None, usuario_id, origen)
+        _registrar_log(conn, usuario_id, "REACTIVACION_PLACA", placa, motivo, motivo=motivo)
+
+
+_LIMPIAR_BAJA = "baja_motivo = NULL, baja_detalle = NULL, baja_usuario_id = NULL, baja_origen = NULL"
+
+
+def listar_historial_estado(placa: str) -> list:
+    """Cada baja y reactivación de la placa, más reciente primero, con el
+    nombre de quién lo hizo."""
+    with get_connection() as conn:
+        return [dict(f) for f in conn.execute(
+            """SELECT h.*, u.nombre AS usuario_nombre FROM historial_estado_placa h
+               LEFT JOIN usuarios u ON u.id = h.usuario_id
+               WHERE h.placa = ? ORDER BY h.fecha DESC, h.id DESC""", (placa.strip().upper(),))]
 
 
 # ---------------------------------------------------------------------------
@@ -1465,7 +1637,8 @@ def clasificar_placas_para_operacion(placas: list, operacion: str) -> dict:
     return resultado
 
 
-def aplicar_operacion_masiva(placas: list, operacion: str) -> dict:
+def aplicar_operacion_masiva(placas: list, operacion: str, usuario_id: int = None, motivo: str = None,
+                             detalle: str = None, origen: str = None, por_placa: dict = None) -> dict:
     """Un lote (máximo 900 placas, límite de parámetros de SQLite) en UNA
     transacción. Baja: estado='baja', fecha_baja y actualizado_en = ahora.
     Reactivación: estado='activo', fecha_baja=NULL, actualizado_en = ahora
@@ -1473,26 +1646,45 @@ def aplicar_operacion_masiva(placas: list, operacion: str) -> dict:
     estaban en el estado de partida: una baja nunca "re-baja" una placa ya
     dada de baja (no le cambia su fecha_baja) y una reactivación solo toca
     las dadas de baja. Devuelve el mismo dict que
-    clasificar_placas_para_operacion, con "aplicables" = las que cambiaron."""
+    clasificar_placas_para_operacion, con "aplicables" = las que cambiaron.
+
+    Prompt 21b: motivo/detalle/origen/usuario van a cada placa (baja) y a
+    su historial (baja y reactivación). `por_placa` = {placa: {"motivo",
+    "detalle", "origen"}} pisa lo del lote para esa placa (motivo deducido
+    de un chat de WhatsApp, o el motivo de reactivación de cada una)."""
     if len(placas) > 900:
         raise ValorInvalidoError("Un lote de operación masiva admite máximo 900 placas")
     estado_requerido, estado_nuevo = OPERACIONES_MASIVAS[operacion]
+    por_placa = por_placa or {}
     if operacion == "baja":
-        campos = "estado = 'baja', fecha_baja = datetime('now', 'localtime')"
+        motivo = validar_motivo_baja(motivo) if motivo is not None else SIN_MOTIVO_BAJA
+        origen = origen or "Baja masiva"
     else:
-        campos = "estado = 'activo', fecha_baja = NULL"
+        origen = origen or "Reactivación masiva"
     with get_connection() as conn:
         marcas = ",".join("?" * len(placas)) if placas else "NULL"
         estados = {f["placa"]: f["estado"] for f in conn.execute(
             f"SELECT placa, estado FROM vehiculos WHERE placa IN ({marcas})", placas)}
         aplicables = [p for p in placas if estados.get(p) == estado_requerido]
-        if aplicables:
-            marcas = ",".join("?" * len(aplicables))
-            conn.execute(
-                f"""UPDATE vehiculos SET {campos}, actualizado_en = datetime('now', 'localtime')
-                    WHERE estado = ? AND placa IN ({marcas})""",
-                [estado_requerido, *aplicables],
-            )
+        for placa in aplicables:
+            propio = por_placa.get(placa) or {}
+            m = propio.get("motivo", motivo)
+            d = (propio.get("detalle", detalle) or "").strip() or None
+            o = propio.get("origen", origen)
+            if operacion == "baja":
+                conn.execute(
+                    """UPDATE vehiculos SET estado = 'baja', fecha_baja = datetime('now', 'localtime'),
+                           baja_motivo = ?, baja_detalle = ?, baja_usuario_id = ?, baja_origen = ?,
+                           actualizado_en = datetime('now', 'localtime')
+                       WHERE estado = 'activo' AND placa = ?""", (m, d, usuario_id, o, placa))
+                _registrar_historial_estado(conn, placa, "BAJA", m, d, usuario_id, o)
+            else:
+                conn.execute(
+                    f"""UPDATE vehiculos SET estado = 'activo', fecha_baja = NULL, {_LIMPIAR_BAJA},
+                           actualizado_en = datetime('now', 'localtime')
+                       WHERE estado = 'baja' AND placa = ?""", (placa,))
+                _registrar_historial_estado(conn, placa, "REACTIVACION", (m or "").strip() or None, None,
+                                            usuario_id, o)
     return {
         "aplicables": aplicables,
         "ya_estaban": [p for p in placas if estados.get(p) == estado_nuevo],
@@ -1512,20 +1704,20 @@ def _grado_por_antiguedad(fecha_ingreso) -> int:
         return 1
 
 
-def _ultima_fuente_por_placa(conn, placas: list) -> dict:
-    """placa -> {"fuente", "fecha", "detalle"} con lo último que se supo de
-    cada placa: un RGM / Rama Judicial (snapshots_placa), un avistamiento
-    de NEXCAM (con ubicación si la trae) o un registro de Auditoría
-    (Telegram, panel...). La propia baja no cuenta: no dice dónde estuvo
-    la placa. Solo lectura."""
-    candidatos = {}
+def _fuentes_por_placa(conn, placas: list) -> dict:
+    """placa -> {fuente: fecha más reciente} con lo último que se supo de
+    cada placa por tipo de fuente: "RGM", "Rama Judicial"
+    (snapshots_placa), "NEXCAM" (avistamientos) y "Telegram" (registros
+    de Auditoría hechos desde el bot). La propia baja no cuenta: no dice
+    dónde estuvo la placa. Solo lectura."""
+    fuentes = {}
 
-    def proponer(placa, fuente, fecha, detalle=""):
+    def poner(placa, fuente, fecha):
         if not fecha:
             return
-        actual = candidatos.get(placa)
-        if actual is None or str(fecha) > str(actual["fecha"]):
-            candidatos[placa] = {"fuente": fuente, "fecha": str(fecha)[:16], "detalle": detalle}
+        actual = fuentes.setdefault(placa, {})
+        if fuente not in actual or str(fecha) > actual[fuente]:
+            actual[fuente] = str(fecha)
 
     for i in range(0, len(placas), 900):
         lote = placas[i:i + 900]
@@ -1533,30 +1725,42 @@ def _ultima_fuente_por_placa(conn, placas: list) -> dict:
         for f in conn.execute(
             f"""SELECT placa, fuente, MAX(creado_en) AS fecha FROM snapshots_placa
                 WHERE placa IN ({marcas}) GROUP BY placa, fuente""", lote):
-            proponer(f["placa"], "Rama Judicial" if f["fuente"] == "JUDICIAL" else f["fuente"], f["fecha"])
+            poner(f["placa"], "Rama Judicial" if f["fuente"] == "JUDICIAL" else f["fuente"], f["fecha"])
         try:
             for f in conn.execute(
-                f"""SELECT a.placa, a.recibido_en AS fecha, a.lat, a.lng, a.operador FROM nexcam_avistamientos a
-                    JOIN (SELECT placa, MAX(recibido_en) AS m FROM nexcam_avistamientos
-                          WHERE placa IN ({marcas}) GROUP BY placa) u
-                      ON u.placa = a.placa AND u.m = a.recibido_en""", lote):
-                detalle = f"{f['lat']:.5f}, {f['lng']:.5f}" if f["lat"] is not None and f["lng"] is not None else ""
-                if f["operador"]:
-                    detalle = (detalle + " · " if detalle else "") + f["operador"]
-                proponer(f["placa"], "NEXCAM", f["fecha"], detalle)
+                f"""SELECT placa, MAX(recibido_en) AS fecha FROM nexcam_avistamientos
+                    WHERE placa IN ({marcas}) GROUP BY placa""", lote):
+                poner(f["placa"], "NEXCAM", f["fecha"])
         except sqlite3.OperationalError:
             pass  # base sin la tabla de NEXCAM todavía
         for f in conn.execute(
-            f"""SELECT l.placa_afectada AS placa, l.accion, l.fecha_hora AS fecha FROM logs_auditoria l
-                JOIN (SELECT placa_afectada, MAX(fecha_hora) AS m FROM logs_auditoria
-                      WHERE placa_afectada IN ({marcas}) AND accion NOT LIKE '%BAJA%'
-                      GROUP BY placa_afectada) u
-                  ON u.placa_afectada = l.placa_afectada AND u.m = l.fecha_hora
-                WHERE l.accion NOT LIKE '%BAJA%'""", lote):
-            accion = f["accion"] or ""
-            fuente = "Telegram" if "TELEGRAM" in accion.upper() else "Auditoría"
-            proponer(f["placa"], fuente, f["fecha"], accion)
-    return candidatos
+            f"""SELECT placa_afectada AS placa, MAX(fecha_hora) AS fecha FROM logs_auditoria
+                WHERE placa_afectada IN ({marcas}) AND accion LIKE '%TELEGRAM%' AND accion NOT LIKE '%BAJA%'
+                GROUP BY placa_afectada""", lote):
+            poner(f["placa"], "Telegram", f["fecha"])
+    return fuentes
+
+
+def detalle_de_bajas(placas: list) -> dict:
+    """placa -> datos para el diálogo "Placa previamente dada de baja"
+    (Prompt 21b): fechas, quién, motivo, detalle, origen y fuentes. Solo
+    lectura; las fechas salen crudas (la web las pone en formato
+    colombiano)."""
+    resultado = {}
+    with get_connection() as conn:
+        for i in range(0, len(placas), 900):
+            lote = placas[i:i + 900]
+            marcas = ",".join("?" * len(lote))
+            for f in conn.execute(
+                f"""SELECT v.placa, v.fecha_baja, v.fecha_ingreso, v.baja_motivo, v.baja_detalle, v.baja_origen,
+                           u.nombre AS baja_por
+                    FROM vehiculos v LEFT JOIN usuarios u ON u.id = v.baja_usuario_id
+                    WHERE v.placa IN ({marcas})""", lote):
+                resultado[f["placa"]] = dict(f)
+        fuentes = _fuentes_por_placa(conn, list(resultado))
+    for placa, d in resultado.items():
+        d["fuentes"] = fuentes.get(placa, {})
+    return resultado
 
 
 def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = False) -> dict:
@@ -1595,10 +1799,10 @@ def clasificar_placas_para_carga(placas: list, grado: int, con_detalle: bool = F
                     "fecha_baja": (fila["fecha_baja"] or "")[:16],
                     "fecha_ingreso": (fila["fecha_ingreso"] or "")[:16],
                 })
-        if con_detalle and resultado["de_baja"]:
-            fuentes = _ultima_fuente_por_placa(conn, [d["placa"] for d in resultado["de_baja"]])
-            for d in resultado["de_baja"]:
-                d["ultima_fuente"] = fuentes.get(d["placa"])
+    if con_detalle and resultado["de_baja"]:
+        detalles = detalle_de_bajas([d["placa"] for d in resultado["de_baja"]])
+        for d in resultado["de_baja"]:
+            d.update(detalles.get(d["placa"], {}))
     return resultado
 
 
@@ -1625,39 +1829,46 @@ def asignar_grado(placas: list, grado) -> int:
 # CRUD: logs_auditoria
 # ---------------------------------------------------------------------------
 
-def _registrar_log(conn, usuario_id: int, accion: str, placa_afectada: str = None, observaciones: str = None):
+def _registrar_log(conn, usuario_id: int, accion: str, placa_afectada: str = None, observaciones: str = None,
+                   motivo: str = None):
     """Versión interna que reutiliza una conexión/transacción ya abierta."""
     conn.execute(
-        """INSERT INTO logs_auditoria (usuario_id, accion, placa_afectada, observaciones)
-           VALUES (?, ?, ?, ?)""",
-        (usuario_id, accion, placa_afectada, observaciones),
+        """INSERT INTO logs_auditoria (usuario_id, accion, placa_afectada, observaciones, motivo)
+           VALUES (?, ?, ?, ?, ?)""",
+        (usuario_id, accion, placa_afectada, observaciones, motivo),
     )
 
 
-def registrar_log(usuario_id: int, accion: str, placa_afectada: str = None, observaciones: str = None) -> int:
+def registrar_log(usuario_id: int, accion: str, placa_afectada: str = None, observaciones: str = None,
+                  motivo: str = None) -> int:
     """Versión pública: abre su propia conexión/transacción."""
     with get_connection() as conn:
         cur = conn.execute(
-            """INSERT INTO logs_auditoria (usuario_id, accion, placa_afectada, observaciones)
-               VALUES (?, ?, ?, ?)""",
-            (usuario_id, accion, placa_afectada, observaciones),
+            """INSERT INTO logs_auditoria (usuario_id, accion, placa_afectada, observaciones, motivo)
+               VALUES (?, ?, ?, ?, ?)""",
+            (usuario_id, accion, placa_afectada, observaciones, motivo),
         )
         return cur.lastrowid
 
 
-def listar_logs(placa: str = None, usuario_id: int = None, limite: int = 100):
-    """Lista logs de auditoría, opcionalmente filtrados por placa o usuario."""
-    query = "SELECT * FROM logs_auditoria WHERE 1=1"
+def listar_logs(placa: str = None, usuario_id: int = None, limite: int = 100, motivo: str = None):
+    """Lista logs de auditoría, opcionalmente filtrados por placa, usuario
+    o motivo de baja (Prompt 21b), con el nombre de quién lo hizo."""
+    query = ("SELECT l.*, u.nombre AS usuario_nombre FROM logs_auditoria l "
+             "LEFT JOIN usuarios u ON u.id = l.usuario_id WHERE 1=1")
     params = []
 
     if placa:
-        query += " AND placa_afectada = ?"
+        query += " AND l.placa_afectada = ?"
         params.append(placa.strip().upper())
     if usuario_id:
-        query += " AND usuario_id = ?"
+        query += " AND l.usuario_id = ?"
         params.append(usuario_id)
+    if motivo:
+        query += " AND l.motivo = ?"
+        params.append(motivo)
 
-    query += " ORDER BY fecha_hora DESC LIMIT ?"
+    query += " ORDER BY l.fecha_hora DESC, l.id DESC LIMIT ?"
     params.append(limite)
 
     with get_connection() as conn:

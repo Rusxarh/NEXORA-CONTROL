@@ -22,6 +22,13 @@
                class="w-24 input-field py-1.5">
       </div>
       <div>
+        <label class="block text-zinc-400 mb-1">Motivo de baja</label>
+        <select name="motivo" class="input-field py-1.5">
+          <option value="">Todos</option>
+          {% for m in motivos_baja %}<option value="{{ m }}" {{ 'selected' if m == motivo }}>{{ m }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
         <label class="block text-zinc-400 mb-1">Límite</label>
         <input name="limite" value="{{ limite }}" type="number" min="1" max="1000"
                class="w-20 input-field py-1.5">
@@ -40,30 +47,40 @@
       <thead>
         <tr class="table-head-row">
           <th class="table-head-cell">Fecha y hora</th>
-          <th class="table-head-cell">Usuario ID</th>
+          <th class="table-head-cell">Usuario</th>
           <th class="table-head-cell">Acción</th>
           <th class="table-head-cell">Placa afectada</th>
+          <th class="table-head-cell">Motivo y detalle</th>
         </tr>
       </thead>
       <tbody class="table-body">
         {% for log in logs %}
         <tr class="table-row">
           <td class="table-cell text-zinc-400 whitespace-nowrap">{{ log.fecha_hora | fecha_co }}</td>
-          <td class="table-cell">{{ log.usuario_id }}</td>
+          <td class="table-cell">{{ log.usuario_nombre or log.usuario_id }}</td>
           <td class="table-cell">
             {% if log.accion == 'ALTA_PLACA' %}
             <span class="badge-success">Alta</span>
             {% elif log.accion == 'BAJA_PLACA' %}
             <span class="badge-danger">Baja</span>
+            {% elif log.accion == 'BAJA_MASIVA' %}
+            <span class="badge-danger">Baja masiva</span>
+            {% elif log.accion in ('REACTIVACION_PLACA', 'REACTIVACION_MASIVA') %}
+            <span class="badge-success">{{ 'Reactivación masiva' if log.accion == 'REACTIVACION_MASIVA' else 'Reactivación' }}</span>
             {% else %}
             <span class="badge-neutral">{{ log.accion }}</span>
             {% endif %}
           </td>
           <td class="table-cell font-mono tracking-wider text-zinc-300">{{ log.placa_afectada or '—' }}</td>
+          <td class="table-cell text-zinc-300 text-xs nx-audit-detalle">
+            {% if log.motivo %}<b>{{ log.motivo }}</b>{% endif %}
+            {% if log.observaciones %}{% if log.motivo %}<br>{% endif %}<span class="text-zinc-500">{{ log.observaciones }}</span>{% endif %}
+            {% if not log.motivo and not log.observaciones %}—{% endif %}
+          </td>
         </tr>
         {% else %}
         <tr>
-          <td colspan="4" class="px-5 py-8 text-center text-zinc-500 text-sm">No hay registros de auditoría para este filtro.</td>
+          <td colspan="5" class="px-5 py-8 text-center text-zinc-500 text-sm">No hay registros de auditoría para este filtro.</td>
         </tr>
         {% endfor %}
       </tbody>

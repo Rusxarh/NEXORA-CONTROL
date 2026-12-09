@@ -736,3 +736,17 @@ body.nx-body .nx-cm-principal.nx-cm-peligro:hover:not(:disabled) { background: #
   .nx-cm-botones > button { flex: 1; }
   .nx-cm-resumen dd { white-space: nowrap; }
 }
+.nx-audit-detalle { max-width: 420px; white-space: normal; }
+
+/* ---------- Prompt 21b: motivo de baja y diálogo "previamente dada de baja" ---------- */
+.nx-cm-motivo { display: flex; flex-direction: column; gap: 6px; font-size: .82rem; color: var(--nx-text-muted); }
+.nx-cm-motivo[hidden] { display: none; }
+.nx-db-datos dd { text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+.nx-db-datos [hidden] { display: none; }
+.nx-db-aviso {
+  margin: 0; padding: 10px 12px; border-radius: 12px; font-weight: 700; font-size: .86rem;
+  background: var(--nx-primary-soft); color: var(--nx-primary); border: 1px solid rgba(245, 197, 24, .45);
+}
+.nx-db-aviso[hidden] { display: none; }
+.nx-db-razon { display: flex; flex-direction: column; gap: 6px; font-size: .82rem; color: var(--nx-text-muted); }
+.nx-cm-modal-botones button:disabled { opacity: .45; cursor: not-allowed; }

@@ -40,6 +40,18 @@
   </div>
   {% endif %}
 
+  {% if baja %}
+  <!-- Prompt 21b: quién la dio de baja y por qué -->
+  <div class="card border border-red-900/40 text-sm nx-ficha-baja">
+    <p class="text-red-300 font-semibold">
+      Dada de baja el {{ baja.fecha_baja | fecha_co }} por {{ baja.baja_por or baja.baja_origen or 'Sin registro' }}
+      · Motivo: {{ baja.baja_motivo or 'Sin motivo registrado' }}
+    </p>
+    {% if baja.baja_detalle %}<p class="text-zinc-300 mt-1">Detalle: {{ baja.baja_detalle }}</p>{% endif %}
+    {% if baja.baja_origen %}<p class="text-xs text-zinc-500 mt-1">Origen: {{ baja.baja_origen }}</p>{% endif %}
+  </div>
+  {% endif %}
+
   <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm card">
     <div class="flex justify-between gap-3"><dt class="text-zinc-500">Tipo</dt><dd class="text-zinc-300 capitalize">{{ vehiculo.tipo_vehiculo }}{% if vehiculo.clase %} · {{ vehiculo.clase | title }}{% endif %}</dd></div>
     <div class="flex justify-between gap-3"><dt class="text-zinc-500">Marca / Línea</dt><dd class="text-zinc-300">{{ vehiculo.marca or '—' }} / {{ vehiculo.linea or '—' }}</dd></div>
@@ -84,6 +96,26 @@
         {% endfor %}
       </div>
       {% endif %}
+
+      <h3 class="text-xs font-semibold text-zinc-400 uppercase tracking-wide mt-6 mb-2">Bajas y reactivaciones</h3>
+      <div class="overflow-x-auto -mx-5">
+        <table class="table-shell">
+          <thead><tr class="table-head-row"><th class="table-head-cell">Fecha</th><th class="table-head-cell">Qué</th><th class="table-head-cell">Quién</th><th class="table-head-cell">Motivo</th><th class="table-head-cell">Origen</th></tr></thead>
+          <tbody class="table-body">
+            {% for h in historial_estado %}
+            <tr class="table-row">
+              <td class="table-cell text-zinc-400 whitespace-nowrap">{{ h.fecha | fecha_co }}</td>
+              <td class="table-cell">{% if h.accion == 'BAJA' %}<span class="badge-danger">Baja</span>{% else %}<span class="badge-success">Reactivación</span>{% endif %}</td>
+              <td class="table-cell text-zinc-300">{{ h.usuario_nombre or h.origen or '—' }}</td>
+              <td class="table-cell text-zinc-300">{{ h.motivo or '—' }}{% if h.detalle %}<br><span class="text-xs text-zinc-500">{{ h.detalle }}</span>{% endif %}</td>
+              <td class="table-cell text-zinc-400">{{ h.origen or '—' }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="px-5 py-6 text-center text-zinc-500 text-sm">Nunca se ha dado de baja.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
 
       <h3 class="text-xs font-semibold text-zinc-400 uppercase tracking-wide mt-6 mb-2">Auditoría de esta placa</h3>
       <div class="overflow-x-auto -mx-5">
@@ -237,8 +269,15 @@
       </p>
 
       <div>
-        <label class="label-field">Observaciones (opcional)</label>
-        <textarea name="observaciones" rows="2" class="input-field-danger"></textarea>
+        <label class="label-field" for="baja-motivo">Motivo de la baja (obligatorio)</label>
+        <select id="baja-motivo" name="motivo" required class="input-field-danger">
+          <option value="">Elige el motivo…</option>
+          {% for m in motivos_baja %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="label-field" for="baja-detalle">Detalle (opcional)</label>
+        <textarea id="baja-detalle" name="detalle" rows="2" class="input-field-danger"></textarea>
       </div>
 
       <label class="flex items-start gap-2 text-xs text-zinc-300">

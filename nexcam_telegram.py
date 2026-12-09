@@ -1489,14 +1489,42 @@ class BotTelegram:
                 self.log(f"Telegram: no se pudo avisar 'ya la viste' de {placa} - {e}")
 
     def _quitar(self, chat_id, usuario_id: int, placa_raw: str):
+        """Prompt 21b: antes de quitar, el motivo en botones (tocar uno es
+        la confirmación). La baja la hace _quitar_con_motivo."""
         placa = nexcam_db.normalizar_placa(placa_raw or "")
-        try:
-            db.cambiar_estado_a_baja(placa, usuario_id, "Dada de baja por Telegram")
-        except db.RegistroNoEncontradoError:
+        vehiculo = db.buscar_placa(placa) if placa else None
+        if vehiculo is None:
             return self._texto(chat_id, "Esa placa no está en la lista.", self._con_menu())
+        if vehiculo["estado"] == "baja":
+            return self._texto(chat_id, f"La placa {_esc(_fmt_placa(placa))} ya está dada de baja.", self._con_menu())
+        filas = [[{"text": m, "callback_data": f"bajamot:{placa}:{i}"}] for i, m in enumerate(db.MOTIVOS_BAJA)]
+        filas.append([{"text": "✖ Cancelar", "callback_data": f"bajamot:{placa}:x"}])
+        return self._texto(chat_id, f"➖ ¿Por qué das de baja <b>{_esc(_fmt_placa(placa))}</b>?\nToca el motivo para confirmar.",
+                           {"reply_markup": {"inline_keyboard": filas}})
+
+    def _quitar_con_motivo(self, chat_id, message_id, valor: str):
+        usuario = self._usuario_de_chat(chat_id)
+        placa, _, indice = valor.rpartition(":")
+        if usuario is None or not placa:
+            return None
+
+        def responder(texto):
+            try:
+                self._llamar("editMessageText", {"chat_id": chat_id, "message_id": message_id,
+                                                  "parse_mode": "HTML", "text": texto})
+            except Exception:
+                self._texto(chat_id, texto, self._con_menu())
+
+        if indice == "x" or not indice.isdigit() or int(indice) >= len(db.MOTIVOS_BAJA):
+            return responder(f"No se quitó <b>{_esc(_fmt_placa(placa))}</b>.")
+        motivo = db.MOTIVOS_BAJA[int(indice)]
+        try:
+            db.cambiar_estado_a_baja(placa, usuario["id"], motivo=motivo, origen="Telegram")
+        except db.RegistroNoEncontradoError:
+            return responder("Esa placa no está en la lista.")
         except db.ValorInvalidoError as e:
-            return self._texto(chat_id, _esc(str(e)))
-        return self._texto(chat_id, f"Quitada <b>{_esc(_fmt_placa(placa))}</b> de la lista.", self._con_menu())
+            return responder(_esc(str(e)))
+        return responder(f"Quitada <b>{_esc(_fmt_placa(placa))}</b> de la lista.\nMotivo: {_esc(motivo)}")
 
     def _filas_ultimas(self, items: list) -> list:
         return [
@@ -1855,6 +1883,8 @@ class BotTelegram:
                 return
             if accion == "ficha":
                 return self._buscar(chat_id, valor)
+            if accion == "bajamot":
+                return self._quitar_con_motivo(chat_id, (q.get("message") or {}).get("message_id"), valor)
             if accion == "placa":
                 v = nexcam_db.obtener_avistamiento(int(valor)) if valor.isdigit() else None
                 foto = nexcam_db.ruta_foto_segura(v["snapshot"]) if v else None

@@ -99,6 +99,15 @@
     <label class="nx-cm-check" id="nx-cm-actualizar-caja" hidden>
       <input type="checkbox" id="nx-cm-actualizar-grado"> <span id="nx-cm-actualizar-texto"></span>
     </label>
+    <div class="nx-cm-motivo" id="nx-cm-motivo-caja" hidden>
+      <label for="nx-cm-motivo">Motivo de la baja (obligatorio, para todo el lote)</label>
+      <select id="nx-cm-motivo" class="input-field">
+        <option value="">Elige el motivo…</option>
+        {% for m in motivos_baja %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
+      </select>
+      <label for="nx-cm-detalle">Detalle (opcional)</label>
+      <input type="text" id="nx-cm-detalle" class="input-field" maxlength="300">
+    </div>
     <p class="nx-cm-sutil" id="nx-cm-modal-nota"></p>
     <div class="nx-cm-modal-botones">
       <button type="button" class="btn-secondary" id="nx-cm-cancelar">CANCELAR</button>
@@ -107,25 +116,7 @@
   </div>
 </div>
 
-<!-- Dadas de baja: una por una -->
-<div id="nx-cm-baja" class="nx-cm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="nx-cm-baja-titulo">
-  <div class="card nx-cm-modal-caja">
-    <p class="nx-cm-sutil" id="nx-cm-baja-contador">Placa 1 de 1</p>
-    <h2 id="nx-cm-baja-titulo">Placa previamente dada de baja</h2>
-    <p><span class="nx-placa-co nx-cm-placa-grande" id="nx-cm-baja-placa">—</span></p>
-    <dl class="nx-cm-resumen">
-      <dt>Fecha de baja</dt><dd id="nx-cm-baja-fecha">—</dd>
-      <dt>Fecha de ingreso</dt><dd id="nx-cm-baja-ingreso">—</dd>
-      <dt>Última ubicación / fuente</dt><dd id="nx-cm-baja-fuente">—</dd>
-    </dl>
-    <p class="nx-cm-pregunta">¿Volver a activarla?</p>
-    <label class="nx-cm-check"><input type="checkbox" id="nx-cm-baja-todas"> Aplicar a todas las restantes</label>
-    <div class="nx-cm-modal-botones">
-      <button type="button" class="btn-secondary" id="nx-cm-baja-omitir">Omitir</button>
-      <button type="button" class="btn-primary" id="nx-cm-baja-confirmar">Confirmar</button>
-    </div>
-  </div>
-</div>
+{% include "_dialogo_dada_de_baja.html" %}
 {% endblock %}
 
 {% block scripts %}
@@ -313,6 +304,8 @@
     filas.forEach(function (f) { fila(f[0], f[1]); });
     $('nx-cm-modal-nota').textContent = nota || '';
     $('nx-cm-proceder').hidden = !puedeProceder;
+    $('nx-cm-proceder').disabled = false;
+    $('nx-cm-motivo-caja').hidden = true;
     alProceder = proceder;
     modal.hidden = false;
     $(puedeProceder ? 'nx-cm-proceder' : 'nx-cm-cancelar').focus();
@@ -343,7 +336,9 @@
       $('nx-cm-actualizar-texto').textContent = 'Actualizar su grado a ' + r.grado + ' (' +
         plural(r.total_con_otro_grado, 'placa activa tiene', 'placas activas tienen') + ' otro grado)';
       var nota = r.total_omitidos ? plural(r.total_omitidos, 'pedazo de texto omitido', 'pedazos de texto omitidos') + ' (no son placas).' : '';
-      abrirModal(filas, nota, true, function () { preguntarDadasDeBaja(r.de_baja, function (reactivar) { aplicarCarga(reactivar); }); });
+      abrirModal(filas, nota, true, function () {
+        NxDadaDeBaja.preguntar(r.de_baja, r.sugerencias_reactivacion, function (reactivar) { aplicarCarga(reactivar); });
+      });
     });
   }
 
@@ -353,7 +348,7 @@
     datos.append('grado', grado());
     datos.append('incluir_motos', incluirMotos());
     datos.append('confirmar', 'SI');
-    datos.append('reactivar', reactivar.join('\n'));
+    datos.append('reactivar', JSON.stringify(reactivar));
     datos.append('actualizar_grado', $('nx-cm-actualizar-grado').checked ? '1' : '');
     datos.append('extras_token', extrasToken);
     enviar('/gestion-masiva/carga', datos, function (s) {
@@ -364,42 +359,6 @@
     });
   }
 
-  // ---- dadas de baja: una por una
-  var dialogo = $('nx-cm-baja');
-  function preguntarDadasDeBaja(lista, alTerminar) {
-    var reactivar = [];
-    var i = 0;
-    if (!lista || !lista.length) { alTerminar(reactivar); return; }
-    $('nx-cm-baja-todas').checked = false;
-    function mostrar() {
-      var d = lista[i];
-      $('nx-cm-baja-contador').textContent = 'Placa ' + (i + 1) + ' de ' + lista.length;
-      $('nx-cm-baja-placa').textContent = d.placa;
-      $('nx-cm-baja-fecha').textContent = d.fecha_baja || '—';
-      $('nx-cm-baja-ingreso').textContent = d.fecha_ingreso || '—';
-      var f = d.ultima_fuente;
-      $('nx-cm-baja-fuente').textContent = f ? f.fuente + ' · ' + f.fecha + (f.detalle ? ' · ' + f.detalle : '') : 'Sin datos';
-      dialogo.hidden = false;
-      $('nx-cm-baja-confirmar').focus();
-    }
-    function siguiente(confirmar) {
-      var todas = $('nx-cm-baja-todas').checked;
-      var hasta = todas ? lista.length : i + 1;
-      for (var k = i; k < hasta; k++) { if (confirmar) reactivar.push(lista[k].placa); }
-      i = hasta;
-      if (i >= lista.length) { dialogo.hidden = true; terminar(); return; }
-      mostrar();
-    }
-    function terminar() {
-      $('nx-cm-baja-omitir').onclick = null;
-      $('nx-cm-baja-confirmar').onclick = null;
-      alTerminar(reactivar);
-    }
-    $('nx-cm-baja-omitir').onclick = function () { siguiente(false); };
-    $('nx-cm-baja-confirmar').onclick = function () { siguiente(true); };
-    mostrar();
-  }
-
   // ---- BORRAR (Baja masiva del Prompt 11)
   function textoValido() { return (ultima ? ultima.a_cargar : []).join('\n'); }
   function confirmarBaja() {
@@ -407,6 +366,7 @@
       if (!r.ok || !r.total_a_cargar) { resultado('No se encontró ninguna placa válida en la caja.', true); return; }
       var datos = new FormData();
       datos.append('texto', textoValido());
+      datos.append('texto_original', caja.value);
       fetch('/gestion-masiva/baja/revisar', { method: 'POST', body: datos })
         .then(function (x) { return x.json(); })
         .then(function (b) {
@@ -419,15 +379,32 @@
             ['No existen en la base', String(b.total_no_existen)]
           ];
           var nota = b.total_aplicables ? 'Dar de baja no borra la placa: solo cambia su estado.' : 'Ninguna de estas placas se puede dar de baja.';
+          if (b.total_con_motivo_del_mensaje) {
+            var partes = Object.keys(b.motivos_del_mensaje).map(function (m) { return b.motivos_del_mensaje[m] + ' «' + m + '»'; });
+            filas.push(['Con el motivo que dice el mensaje', partes.join(' · ')]);
+          }
           abrirModal(filas, nota, b.total_aplicables > 0, aplicarBaja);
           $('nx-cm-actualizar-caja').hidden = true;
+          if (b.total_aplicables > 0) {
+            $('nx-cm-motivo').value = '';
+            $('nx-cm-detalle').value = '';
+            $('nx-cm-motivo-caja').hidden = false;
+            $('nx-cm-proceder').disabled = true;
+            $('nx-cm-motivo').focus();
+          }
         });
     });
   }
+  $('nx-cm-motivo').addEventListener('change', function () {
+    $('nx-cm-proceder').disabled = !$('nx-cm-motivo').value;
+  });
   function aplicarBaja() {
     var datos = new FormData();
     datos.append('texto', textoValido());
+    datos.append('texto_original', caja.value);
     datos.append('confirmar', 'SI');
+    datos.append('motivo', $('nx-cm-motivo').value);
+    datos.append('detalle', $('nx-cm-detalle').value);
     enviar('/gestion-masiva/baja', datos, function (s) {
       resultado('Listo: ' + s.aplicadas + ' dadas de baja · ' + s.ya_estaban + ' ya estaban de baja · ' +
         s.no_existen + ' no existen en la base. Quedó registrado en Auditoría.', false);

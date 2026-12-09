@@ -149,7 +149,7 @@ def test_conteos_de_confirmacion(cliente):
     assert r["total_nuevas"] == 2
     assert r["total_ya_activas"] == 2
     assert r["total_de_baja"] == 1 and r["de_baja"][0]["placa"] == "CCC333"
-    assert r["de_baja"][0]["fecha_baja"]
+    assert r["de_baja"][0]["dada_de_baja"] != "—"
     assert r["grado"] == 2
     # Las dos activas son nuevas (grado 1 por antigüedad): con Grado 2 cambiarían.
     assert r["total_con_otro_grado"] == 2
@@ -265,10 +265,10 @@ def test_reactivar_conserva_fecha_original_y_omitir_las_deja_de_baja(cliente):
     detalle = cliente.post("/gestion-masiva/carga/revisar",
                            data={"texto": "JSV131 KTW242", "detalle": "1"}).json()
     assert [d["placa"] for d in detalle["de_baja"]] == ["JSV131", "KTW242"]
-    assert all(d["fecha_baja"] for d in detalle["de_baja"])
-    fuente = detalle["de_baja"][0]["ultima_fuente"]
-    assert fuente is not None  # la baja quedó en Auditoría o el RGM de arriba
-    assert any(d["ultima_fuente"] and d["ultima_fuente"]["fuente"] in ("RGM", "Auditoría") for d in detalle["de_baja"])
+    assert all(d["dada_de_baja"] != "—" for d in detalle["de_baja"])
+    # La baja misma no cuenta como fuente; el RGM sí, con fecha colombiana.
+    assert detalle["de_baja"][0]["ultima_vista"] == "RGM del 20/11/2026"
+    assert detalle["de_baja"][1]["ultima_vista"] == "Sin datos"
 
     # Confirmar JSV131, Omitir KTW242.
     r = cliente.post("/gestion-masiva/carga/aplicar",
@@ -319,7 +319,8 @@ def test_modo_borrar_da_de_baja_sin_borrar_filas(cliente):
     _login_web(cliente, "admin.p21k")
     assert 'data-modo="borrar"' in cliente.get("/gestion-masiva/baja").text
 
-    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111\nZZZ999", "confirmar": "SI"}).json()
+    r = cliente.post("/gestion-masiva/baja/aplicar", data={"texto": "AAA111\nZZZ999", "confirmar": "SI",
+                                                             "motivo": "Cancelada por el banco"}).json()
     fin = _esperar(cliente, "baja", r["job_id"])
     assert fin["resumen"]["aplicadas"] == 1 and fin["resumen"]["no_existen"] == 1
     assert _vehiculo("AAA111")["estado"] == "baja"
