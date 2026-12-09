@@ -135,7 +135,8 @@ def _registrar_aviso_si_corresponde(item_id: int, origen: str, usuario_id: int, 
 
 def solicitar_consulta(placa: str, alcance: str, origen: str, usuario_id: int, avistamiento_id: int = None,
                         _encadenado: bool = False, chat_id: Optional[int] = None,
-                        alerta_chat_id: Optional[int] = None, alerta_message_id: Optional[int] = None) -> dict:
+                        alerta_chat_id: Optional[int] = None, alerta_message_id: Optional[int] = None,
+                        estudio_id: Optional[int] = None) -> dict:
     """
     Punto de entrada único para pedir una consulta RGM/Judicial real.
     Devuelve {"accion": "SNAPSHOT_VIGENTE" | "YA_EN_COLA" | "ENCOLADA", ...};
@@ -164,7 +165,8 @@ def solicitar_consulta(placa: str, alcance: str, origen: str, usuario_id: int, a
         nombre = _nombre_de_snapshot_rgm(snapshot_rgm) if snapshot_rgm and _snapshot_vigente(snapshot_rgm) else None
         if not nombre:
             resultado = solicitar_consulta(placa, "RGM", origen, usuario_id, avistamiento_id, _encadenado=True,
-                                            chat_id=chat_id, alerta_chat_id=alerta_chat_id, alerta_message_id=alerta_message_id)
+                                            chat_id=chat_id, alerta_chat_id=alerta_chat_id, alerta_message_id=alerta_message_id,
+                                            estudio_id=estudio_id)
             resultado["mensaje"] = "Primero consulto RGM para obtener el nombre."
             return resultado
 
@@ -173,7 +175,8 @@ def solicitar_consulta(placa: str, alcance: str, origen: str, usuario_id: int, a
             aviso_id = _registrar_aviso_si_corresponde(existente["id"], origen, usuario_id, chat_id, alerta_chat_id, alerta_message_id)
             db.registrar_diagnostico_rgm("pedido (ya en cola)", existente["id"], placa, f"alcance=JUDICIAL origen={origen}")
             return {"accion": "YA_EN_COLA", "item": existente, "puesto": db.posicion_en_cola_rgm(existente["id"]), "aviso_id": aviso_id}
-        item_id = db.crear_item_rgm_cola(placa, "JUDICIAL", origen, usuario_id, avistamiento_id, nombre_judicial=nombre)
+        item_id = db.crear_item_rgm_cola(placa, "JUDICIAL", origen, usuario_id, avistamiento_id, nombre_judicial=nombre,
+                                         estudio_id=estudio_id)
         aviso_id = _registrar_aviso_si_corresponde(item_id, origen, usuario_id, chat_id, alerta_chat_id, alerta_message_id)
         item = db.obtener_item_rgm(item_id)
         db.registrar_diagnostico_rgm("pedido", item_id, placa, f"alcance=JUDICIAL origen={origen}")
@@ -192,7 +195,8 @@ def solicitar_consulta(placa: str, alcance: str, origen: str, usuario_id: int, a
         # (ver completar_item e _hilo_judicial_directo más abajo), no
         # como un ítem "COMPLETO" literal enviado al Connector.
         return solicitar_consulta(placa, "RGM", origen, usuario_id, avistamiento_id, _encadenado=True,
-                                   chat_id=chat_id, alerta_chat_id=alerta_chat_id, alerta_message_id=alerta_message_id)
+                                   chat_id=chat_id, alerta_chat_id=alerta_chat_id, alerta_message_id=alerta_message_id,
+                                   estudio_id=estudio_id)
     else:  # "RGM"
         snapshot = db.obtener_ultimo_snapshot_por_fuente(placa, "RGM")
         if snapshot and _snapshot_vigente(snapshot) and not _encadenado:
@@ -204,7 +208,8 @@ def solicitar_consulta(placa: str, alcance: str, origen: str, usuario_id: int, a
         db.registrar_diagnostico_rgm("pedido (ya en cola)", existente["id"], placa, f"alcance={alcance} origen={origen}")
         return {"accion": "YA_EN_COLA", "item": existente, "puesto": db.posicion_en_cola_rgm(existente["id"]), "aviso_id": aviso_id}
 
-    item_id = db.crear_item_rgm_cola(placa, alcance, origen, usuario_id, avistamiento_id, encadenar_judicial=_encadenado)
+    item_id = db.crear_item_rgm_cola(placa, alcance, origen, usuario_id, avistamiento_id, encadenar_judicial=_encadenado,
+                                     estudio_id=estudio_id)
     aviso_id = _registrar_aviso_si_corresponde(item_id, origen, usuario_id, chat_id, alerta_chat_id, alerta_message_id)
     item = db.obtener_item_rgm(item_id)
     db.registrar_diagnostico_rgm("pedido", item_id, placa, f"alcance={alcance} origen={origen}")
@@ -313,6 +318,16 @@ def _actualizar_vehiculo_desde_rgm(placa: str, vehiculo_rgm: dict, usuario_id: i
     return cambios
 
 
+def _actualizar_resumen(placa: str, error: Optional[str] = None):
+    """Prompt 10: resumen_placa (tarjetas y filtros de Gestión masiva) al
+    día con cada resultado o error final. Nunca tumba la consulta."""
+    try:
+        import estudio_masivo
+        estudio_masivo.actualizar_resumen(placa, error=error)
+    except Exception as e:  # pragma: no cover - solo log
+        print(f"AVISO: no se pudo actualizar resumen_placa de {placa}: {e}")
+
+
 def completar_item(item_id: int, resultado: dict) -> dict:
     """
     `resultado` es SIEMPRE {"rgm": ...|null, "judicial": ...|null} (ver
@@ -353,9 +368,12 @@ def completar_item(item_id: int, resultado: dict) -> dict:
     if item["alcance"] == "RGM" and item["encadenar_judicial"] and rgm_resultado is not None:
         nombre = ((rgm_resultado.get("deudor_garante") or {}).get("nombre") or "").strip()
         if nombre:
-            encadenado = solicitar_consulta(item["placa"], "JUDICIAL", item["origen"], item["solicitado_por"], item["avistamiento_id"])
+            encadenado = solicitar_consulta(item["placa"], "JUDICIAL", item["origen"], item["solicitado_por"], item["avistamiento_id"],
+                                            estudio_id=item.get("estudio_id"))
             if encadenado and encadenado.get("item"):
                 db.copiar_avisos_rgm(item_id, encadenado["item"]["id"])
+
+    _actualizar_resumen(item["placa"])
 
     avisos = db.listar_avisos_rgm(item_id)
     item_final = db.obtener_item_rgm(item_id)
@@ -372,6 +390,7 @@ def marcar_error(item_id: int, mensaje: str):
     item = db.obtener_item_rgm(item_id)
     db.registrar_diagnostico_rgm("error", item_id, item["placa"] if item else None, mensaje)
     if item and item["estado"] == "ERROR":
+        _actualizar_resumen(item["placa"], error=mensaje)
         avisos = db.listar_avisos_rgm(item_id)
         _emitir("rgm.error", {"item_id": item_id, "placa": item["placa"], "alcance": item["alcance"],
                                "origen": item["origen"], "error": mensaje, "avisos": avisos})

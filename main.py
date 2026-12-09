@@ -24,6 +24,7 @@ from starlette.status import HTTP_303_SEE_OTHER
 import auditoria
 import database as db
 import gestion_masiva
+import estudio_masivo
 import grados
 import nexcam_api
 import nexcam_db
@@ -97,6 +98,7 @@ rgm_cola.arrancar_hilo_vigilante_colgados()
 # Prompt 21c: cada medianoche (Bogotá) marca las placas que cambian de grado
 # por tiempo, para que le lleguen al operador que ahora las puede ver.
 grados.arrancar_hilo_medianoche()
+estudio_masivo.arrancar_hilo()  # Prompt 10: el estudio masivo sigue aunque se cierre la página
 
 
 # ---------------------------------------------------------------------------

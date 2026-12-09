@@ -1,0 +1,74 @@
+{#
+  Prompt 10 punto 4: filas de la lista de Gestión masiva (también la
+  devuelve /gestion-masiva/filas para la búsqueda en vivo). Columnas:
+  casilla · Placa · Grado · Antigüedad · Vehículo · Acreedor · Procesos
+  (N · 🏦 N de la financiera) · Última consulta · Estado ✓/⏳/✗ (con
+  detalle al pasar el mouse) · Revisada · [Priorizar] [Ver].
+  Acreedor y procesos: la página entera es solo Admin.
+#}
+<div class="overflow-x-auto -mx-5">
+  <table class="table-shell">
+    <thead>
+      <tr class="table-head-row">
+        <th class="table-head-cell w-8"><input type="checkbox" id="gm-marcar-pagina" title="Marcar las de esta página" aria-label="Marcar las de esta página"></th>
+        <th class="table-head-cell">Placa</th>
+        <th class="table-head-cell">Grado</th>
+        <th class="table-head-cell">Antigüedad</th>
+        <th class="table-head-cell">Vehículo</th>
+        <th class="table-head-cell">Acreedor</th>
+        <th class="table-head-cell">Procesos</th>
+        <th class="table-head-cell">Última consulta</th>
+        <th class="table-head-cell">Estado</th>
+        <th class="table-head-cell">Revisada</th>
+        <th class="table-head-cell text-right">Acción</th>
+      </tr>
+    </thead>
+    <tbody class="table-body">
+      {% for p in filas %}
+      <tr class="table-row gm-fila {{ 'table-row-selected' if p.placa == placa_seleccionada }}" data-placa="{{ p.placa }}"
+          data-url="{{ url_filtros(f, pagina=pagina, placa_seleccionada=p.placa) }}" style="cursor:pointer">
+        <td class="table-cell" onclick="event.stopPropagation()">
+          <input type="checkbox" class="gm-check" value="{{ p.placa }}" aria-label="Marcar {{ p.placa }}">
+        </td>
+        <td class="table-cell font-mono font-semibold tracking-wider text-zinc-100 whitespace-nowrap">{{ p.placa }}</td>
+        <td class="table-cell"><span class="nx-grado nx-grado-{{ p.grado }}" title="{{ 'Grado puesto a mano' if p.grado_manual else 'Grado por tiempo' }}">{{ p.grado }}{{ ' ✋' if p.grado_manual }}</span></td>
+        <td class="table-cell text-zinc-400 whitespace-nowrap">{{ p.antiguedad_dias if p.antiguedad_dias is not none else '—' }} día(s)</td>
+        <td class="table-cell text-zinc-300">{{ [p.marca, p.linea, p.modelo] | select | join(' ') or '—' }}</td>
+        <td class="table-cell text-zinc-300">{{ p.acreedor_original or '—' }}</td>
+        <td class="table-cell whitespace-nowrap">
+          {% if p.judicial_en %}{{ p.procesos or 0 }}{% if p.procesos_financiera %} · <span class="gm-financiera">🏦 {{ p.procesos_financiera }}</span>{% endif %}{% else %}<span class="text-zinc-600">—</span>{% endif %}
+        </td>
+        <td class="table-cell text-zinc-400 whitespace-nowrap">{{ p.ultima_consulta | fecha_co if p.ultima_consulta else '—' }}</td>
+        <td class="table-cell text-center"><span class="gm-estado gm-estado-{{ {'✓': 'ok', '⏳': 'pendiente', '✗': 'error'}[p.estado_icono] }}" title="{{ p.estado_texto }}">{{ p.estado_icono }}</span></td>
+        <td class="table-cell text-xs whitespace-nowrap">
+          {% if p.revisada_manual_en %}<span title="Marcada a mano{{ ' por ' ~ p.revisada_por_nombre if p.revisada_por_nombre }} el {{ p.revisada_manual_en | fecha_co }}">✓ a mano</span>
+          {% elif p.revisada %}<span class="text-zinc-400" title="Tiene RGM o Judicial">✓ auto</span>
+          {% else %}<span class="text-zinc-600">—</span>{% endif %}
+        </td>
+        <td class="table-cell text-right whitespace-nowrap" onclick="event.stopPropagation()">
+          <button type="button" class="btn-secondary btn-sm gm-priorizar" data-placa="{{ p.placa }}">⭐ Priorizar</button>
+          <a href="{{ url_filtros(f, pagina=pagina, placa_seleccionada=p.placa) }}" class="btn-secondary btn-sm">👁 Ver</a>
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="11" class="px-5 py-8 text-center text-zinc-500 text-sm">No hay placas con estos filtros.</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if total_paginas > 1 %}
+<div class="flex flex-wrap items-center justify-between gap-3 mt-4 text-xs text-zinc-500">
+  <span>Mostrando {{ (pagina - 1) * 100 + 1 }}–{{ [pagina * 100, total_filtradas] | min }} de {{ total_filtradas }} placas</span>
+  <div class="flex flex-wrap gap-1">
+    <a href="{{ url_filtros(f, pagina=[pagina - 1, 1] | max) }}" class="btn-secondary btn-sm {{ 'opacity-50' if pagina == 1 }}">‹</a>
+    {% for n in paginas_numeros %}
+      {% if n is none %}<span class="px-2 py-1 text-zinc-600">…</span>
+      {% else %}<a href="{{ url_filtros(f, pagina=n) }}" class="btn-sm {{ 'btn-primary' if n == pagina else 'btn-secondary' }}">{{ n }}</a>{% endif %}
+    {% endfor %}
+    <a href="{{ url_filtros(f, pagina=[pagina + 1, total_paginas] | min) }}" class="btn-secondary btn-sm {{ 'opacity-50' if pagina == total_paginas }}">›</a>
+  </div>
+</div>
+{% endif %}

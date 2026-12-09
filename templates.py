@@ -77,6 +77,16 @@ def nx_hoy() -> str:
     return f"{_DIAS[ahora.weekday()]} {ahora.day} de {_MESES[ahora.month - 1]}"
 
 
+def _estudio_sin_ver() -> int:
+    """Prompt 10 punto 5: punto en "Gestión masiva" cuando terminó un
+    estudio que todavía no se ha visto."""
+    try:
+        import estudio_masivo
+        return 1 if estudio_masivo.terminado_sin_ver() else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def nx_lateral() -> dict:
     """
     Contadores del menú y estado de NEXCAM:
@@ -109,6 +119,7 @@ def nx_lateral() -> dict:
             "pendientes_autorizar": sum(1 for d in dispositivos if not d["authorized"] and not d["revoked"]),
             "ultima_lectura": fila["recibido_en"] if fila else None,
             "avisos": nexcam_db.avistamientos_en_lista_hoy(5),
+            "estudio_sin_ver": _estudio_sin_ver(),
         }
     except Exception:  # noqa: BLE001 -- un contador nunca tumba la página
         return vacio

@@ -43,7 +43,7 @@
     ('/hoy', 'Inicio', 'hoy', false, lat.coincidencias_hoy if lat else 0),
     ('/consulta', 'Consulta', 'consulta', false, 0),
     ('/', 'Vehículos', 'vehiculos', false, 0),
-    ('/gestion-masiva', 'Gestión masiva', 'gestion_masiva', true, 0),
+    ('/gestion-masiva', 'Gestión masiva', 'gestion_masiva', true, lat.estudio_sin_ver if lat else 0),
     ('/nexcam', 'NEXCAM', 'nexcam', true, lat.pendientes_autorizar if lat else 0)
   ] %}
   {% set grupo_sistema = [
@@ -61,7 +61,7 @@
        {% if activa == key %}aria-current="page"{% endif %}>
       <svg class="nx-nav-icono" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ iconos[key] }}"/></svg>
       <span class="nx-nav-texto">{{ label }}</span>
-      {% if contador %}<span class="nx-contador{{ ' es-alerta' if key == 'hoy' else '' }}" title="{{ 'Coincidencias de hoy' if key == 'hoy' else 'Teléfonos por autorizar' }}">{{ contador }}</span>{% endif %}
+      {% if contador and key == 'gestion_masiva' %}<span class="nx-punto-aviso" title="Estudio terminado: míralo en Gestión masiva" aria-label="Estudio terminado"></span>{% elif contador %}<span class="nx-contador{{ ' es-alerta' if key == 'hoy' else '' }}" title="{{ 'Coincidencias de hoy' if key == 'hoy' else 'Teléfonos por autorizar' }}">{{ contador }}</span>{% endif %}
     </a>
     {% endfor %}
     {% endif %}

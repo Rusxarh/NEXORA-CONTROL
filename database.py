@@ -95,9 +95,16 @@ MINUTOS_ABANDONO_ITEM_RGM = 3
 # pedido de Telegram/panel). Número más bajo = se atiende primero.
 PRIORIDAD_TELEGRAM = 0
 PRIORIDAD_PANEL = 1
-PRIORIDAD_AUTOMATICA = 2  # camara/estudio
+PRIORIDAD_AUTOMATICA = 2  # camara
+# Prompt 10 / 21c punto 2: el estudio masivo va DETRÁS de la cámara y de
+# Telegram (lo último de la cola). En la base el ítem se guarda con
+# origen "camara" (el CHECK viejo de rgm_cola no admite otro valor y
+# cambiarlo obliga a rehacer la tabla) y con `estudio_id` puesto: eso es
+# lo que lo marca como "estudio". Telegram nunca avisa de un ítem así
+# (no tiene avisos ni es "panel").
+PRIORIDAD_ESTUDIO = 3
 PRIORIDAD_POR_ORIGEN = {"telegram": PRIORIDAD_TELEGRAM, "panel": PRIORIDAD_PANEL,
-                         "camara": PRIORIDAD_AUTOMATICA, "estudio": PRIORIDAD_AUTOMATICA}
+                         "camara": PRIORIDAD_AUTOMATICA, "estudio": PRIORIDAD_ESTUDIO}
 # A los 3 min de pedirla sin resultado, se avisa una vez "sigue en cola".
 MINUTOS_AVISO_ESPERA_RGM = 3
 
@@ -1026,6 +1033,89 @@ def _completar_bajas_viejas():
             conn.executescript(TRIGGERS_ACTUALIZADO_EN_SQL)
 
 
+# Prompt 10 / 21c punto 2 -- columnas nuevas (todas aditivas).
+_COLUMNAS_ESTUDIO_P10 = {
+    "estudios_masivos": (
+        ("alcance", "TEXT"),                       # RGM / JUDICIAL / COMPLETO (NULL = estudio viejo Etapa 5)
+        ("lote_tamano", "INTEGER"),
+        ("pausa_lote_seg", "INTEGER"),
+        ("espera_min", "INTEGER"),
+        ("espera_max", "INTEGER"),
+        ("errores_seguidos", "INTEGER NOT NULL DEFAULT 0"),
+        ("proximo_en", "REAL"),                    # segundos epoch: cuándo puede salir la siguiente placa
+        ("en_lote", "INTEGER NOT NULL DEFAULT 0"),  # placas ya hechas del lote actual
+        ("lote_actual", "INTEGER NOT NULL DEFAULT 1"),
+        ("motivo_pausa", "TEXT"),
+        ("omitidas", "INTEGER NOT NULL DEFAULT 0"),
+        ("terminado_en", "TEXT"),
+        ("aviso_visto", "INTEGER NOT NULL DEFAULT 1"),
+    ),
+    "cola_estudio": (("rgm_item_id", "INTEGER"),),
+    "rgm_cola": (("estudio_id", "INTEGER"),),
+}
+
+ESTUDIO_P10_TABLAS_SQL = """
+-- Prompt 10: lo último que se sabe de cada placa consultada (RGM,
+-- Judicial, error), para filtrar y contar las ~108.000 placas sin abrir
+-- cada snapshot. Se actualiza en cada resultado (rgm_cola.completar_item)
+-- y en cada error final. acreedor_original = texto tal cual del RGM.
+CREATE TABLE IF NOT EXISTS resumen_placa (
+    placa               TEXT PRIMARY KEY,
+    rgm_en              TEXT,
+    rgm_estado          TEXT,
+    acreedor_original   TEXT,
+    judicial_en         TEXT,
+    procesos            INTEGER NOT NULL DEFAULT 0,
+    procesos_financiera INTEGER NOT NULL DEFAULT 0,
+    error_en            TEXT,
+    error_texto         TEXT,
+    actualizado_en      TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_resumen_placa_rgm ON resumen_placa (rgm_en);
+
+-- Prompt 10 punto 0b: "Revisada" a mano (la automática sale de tener RGM
+-- o Judicial). Quién y cuándo; el log de Auditoría es uno por grupo.
+CREATE TABLE IF NOT EXISTS placas_revisadas (
+    placa       TEXT PRIMARY KEY,
+    revisada_en TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    usuario_id  INTEGER,
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+);
+"""
+
+
+def _migrar_estudio_prompt10():
+    """
+    Prompt 10 / 21c punto 2 (aditiva; copia de la base antes, solo la vez
+    que hay algo que agregar): columnas de ritmo del estudio, el enlace
+    cola_estudio -> rgm_cola, el `estudio_id` de rgm_cola, y las tablas
+    resumen_placa y placas_revisadas. resumen_placa se llena una vez con
+    los snapshots que ya existen. Los estudios viejos (Etapa 5, sin
+    alcance) no se tocan: el estudio nuevo los ignora.
+    """
+    with get_connection() as conn:
+        faltan = []
+        for tabla, columnas in _COLUMNAS_ESTUDIO_P10.items():
+            existentes = {f["name"] for f in conn.execute(f"PRAGMA table_info({tabla})")}
+            faltan += [(tabla, c, t) for c, t in columnas if c not in existentes]
+        tablas = {f["name"] for f in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        falta_resumen = "resumen_placa" not in tablas
+        falta_tablas = falta_resumen or "placas_revisadas" not in tablas
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not (faltan or falta_tablas):
+        return
+    if hay_filas:
+        respaldar_base("antes-estudio-masivo-prompt21c")
+    with get_connection() as conn:
+        for tabla, columna, tipo in faltan:
+            conn.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
+        conn.executescript(ESTUDIO_P10_TABLAS_SQL)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rgm_cola_estudio ON rgm_cola (estudio_id)")
+    if falta_resumen:
+        import estudio_masivo
+        estudio_masivo.reconstruir_resumen()
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -1057,6 +1147,7 @@ def inicializar_db():
     _migrar_actualizado_en_vehiculos()
     _migrar_grado_asignado()
     _migrar_motivo_baja()
+    _migrar_estudio_prompt10()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()
@@ -2104,17 +2195,25 @@ def obtener_ultimo_snapshot_por_fuente(placa: str, fuente: str):
 # ---------------------------------------------------------------------------
 
 def crear_item_rgm_cola(placa: str, alcance: str, origen: str, solicitado_por: int, avistamiento_id: int = None,
-                         nombre_judicial: str = None, encadenar_judicial: bool = False) -> int:
+                         nombre_judicial: str = None, encadenar_judicial: bool = False, estudio_id: int = None) -> int:
+    """`estudio_id` (o origen "estudio"): ítem de un estudio masivo --
+    prioridad PRIORIDAD_ESTUDIO, guardado con origen "camara" (ver
+    PRIORIDAD_ESTUDIO)."""
     if alcance not in ALCANCES_CONSULTA_RGM:
         raise ValorInvalidoError(f"Alcance de consulta RGM inválido: {alcance}")
-    if origen not in ORIGENES_CONSULTA_RGM:
+    if origen != "estudio" and origen not in ORIGENES_CONSULTA_RGM:
         raise ValorInvalidoError(f"Origen de consulta RGM inválido: {origen}")
+    if origen == "estudio" or estudio_id is not None:
+        origen_guardado, prioridad = "camara", PRIORIDAD_ESTUDIO
+    else:
+        origen_guardado, prioridad = origen, PRIORIDAD_POR_ORIGEN.get(origen, PRIORIDAD_AUTOMATICA)
     with get_connection() as conn:
         cur = conn.execute(
-            """INSERT INTO rgm_cola (placa, alcance, origen, avistamiento_id, solicitado_por, nombre_judicial, encadenar_judicial, prioridad)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (placa.strip().upper(), alcance, origen, avistamiento_id, solicitado_por, nombre_judicial,
-             int(encadenar_judicial), PRIORIDAD_POR_ORIGEN.get(origen, PRIORIDAD_AUTOMATICA)),
+            """INSERT INTO rgm_cola (placa, alcance, origen, avistamiento_id, solicitado_por, nombre_judicial,
+                                     encadenar_judicial, prioridad, estudio_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (placa.strip().upper(), alcance, origen_guardado, avistamiento_id, solicitado_por, nombre_judicial,
+             int(encadenar_judicial), prioridad, estudio_id),
         )
         return cur.lastrowid
 

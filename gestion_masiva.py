@@ -10,11 +10,11 @@ Responsabilidades:
   `fecha_ingreso` (que nunca se modifica).
 - Calcular el estado de información de cada placa (ACTUALIZADA/PENDIENTE/
   SIN_DATOS) a partir de sus snapshots_placa (ver database.py).
-- Orquestar la cola de un estudio masivo: crear, priorizar, procesar por
-  lotes acotados, pausar, reanudar, cancelar — sin ningún loop gigante
-  dentro de una petición HTTP ni ningún proceso en segundo plano (Etapa 5
-  §25): el progreso avanza porque el navegador reenvía el "siguiente
-  lote" automáticamente (ver el bloque `scripts` de la plantilla).
+- Prompt 10 / 21c punto 2: la pantalla del estudio masivo (tarjetas,
+  filtros, casillas, acciones de grupo, Excel, historial). El estudio en
+  sí (consultas reales RGM/Judicial por rgm_cola, a ritmo) vive en
+  estudio_masivo.py y corre en un hilo del servidor; estas rutas solo lo
+  arrancan, lo pausan, lo reanudan, lo cancelan y muestran su avance.
 - Exclusivo para Admin: todas las rutas dependen de
   usuarios.requerir_admin. Desde la Etapa 4.6, requerir_autenticacion ya
   bloquea a cualquier Operador de TODA la web, así que este módulo hereda
@@ -39,7 +39,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 import database as db
 import usuarios
@@ -179,276 +179,338 @@ def _parsear_datos(snapshot: Optional[dict]) -> dict:
 # Rutas
 # ---------------------------------------------------------------------------
 
+POR_PAGINA_ESTUDIO = 100
+MARCAR_PRIMERAS = (20, 50, 100)
+
+
+def _filtros_de(periodo="toda", anio="", orden="reciente", q="", grado="", tarjeta="", sin_revisar="", acreedor=""):
+    import estudio_masivo
+
+    if periodo != "toda" and periodo not in PERIODOS:
+        periodo = "toda"
+    return estudio_masivo.filtros_desde(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
+
+
+def _url_filtros(f: dict, **extra) -> str:
+    from urllib.parse import urlencode
+    partes = {"periodo": f["periodo"], "anio": f["anio"], "orden": f["orden"], "q": f["q"],
+              "grado": f["grado"] or "", "tarjeta": f["tarjeta"], "sin_revisar": "1" if f["sin_revisar"] else "",
+              "acreedor": f.get("acreedor") or ""}
+    partes.update(extra)
+    return "/gestion-masiva?" + urlencode({k: v for k, v in partes.items() if v not in ("", None)})
+
+
+def _detalle_placa(placa: str) -> Optional[dict]:
+    """Bloque estilo Consulta del panel derecho: vehículo, RGM y procesos
+    en tarjetas (con "Ver proceso" y PDF)."""
+    import vehiculos
+
+    vehiculo = db.buscar_placa(placa)
+    if not vehiculo:
+        return None
+    snapshot_rgm = db.obtener_ultimo_snapshot_por_fuente(vehiculo["placa"], "RGM")
+    snapshot_judicial = db.obtener_ultimo_snapshot_por_fuente(vehiculo["placa"], "JUDICIAL")
+    with db.get_connection() as conn:
+        resumen = conn.execute("SELECT * FROM resumen_placa WHERE placa = ?", (vehiculo["placa"],)).fetchone()
+    return {
+        "vehiculo": vehiculo,
+        "snapshot_rgm": snapshot_rgm,
+        "rgm": _parsear_datos(snapshot_rgm),
+        "snapshot_judicial": snapshot_judicial,
+        "judicial": vehiculos._datos_judicial_para_vista(snapshot_judicial, snapshot_rgm),
+        "resumen": dict(resumen) if resumen else None,
+    }
+
+
+def _contexto_lista(f: dict, pagina: int) -> dict:
+    import estudio_masivo
+
+    filas, total = estudio_masivo.listar(f, pagina, POR_PAGINA_ESTUDIO)
+    total_paginas = max((total + POR_PAGINA_ESTUDIO - 1) // POR_PAGINA_ESTUDIO, 1)
+    return {"filas": filas, "total_filtradas": total, "pagina": min(max(pagina, 1), total_paginas),
+            "total_paginas": total_paginas, "paginas_numeros": _construir_paginas(pagina, total_paginas),
+            "f": f, "url_filtros": _url_filtros}
+
+
 @router.get("/gestion-masiva")
 def gestion_masiva_vista(
     request: Request,
     usuario_actual: dict = Depends(usuarios.requerir_admin),
-    periodo: str = PERIODO_POR_DEFECTO,
+    periodo: str = "toda",
+    anio: str = "",
+    orden: str = "reciente",
     q: str = "",
-    estado: str = "",
+    grado: str = "",
+    tarjeta: str = "",
+    sin_revisar: str = "",
+    acreedor: str = "",
     pagina: int = 1,
     placa_seleccionada: str = "",
     mensaje: Optional[str] = None,
     tipo: str = "info",
 ):
-    periodo = _periodo_valido(periodo)
-    mayor_o_igual, fecha_referencia = calcular_condicion_periodo(periodo)
+    """
+    Prompt 10 / 21c punto 2: "📚 Toda la base" primero y por defecto (100
+    por página), año y orden, tarjetas (Sin RGM / Con RGM / Con RGM y sin
+    Judicial / 🏦 Con demanda de la financiera / Con error), "Barridas X
+    de Y" (también por año), filtro "Sin revisar", grado, casillas y
+    acciones de grupo, el selector [RGM] [JUDICIAL] [RGM + JUDICIAL] y la
+    barra en vivo del estudio.
+    """
+    import estudio_masivo
 
-    metricas = db.obtener_metricas_gestion_masiva(fecha_referencia, mayor_o_igual, q)
-    total_metricas = metricas["total"] or 0
-    metricas["pct_actualizadas"] = round(metricas["actualizadas"] / total_metricas * 100, 1) if total_metricas else 0
-    metricas["pct_pendientes"] = round(metricas["pendientes"] / total_metricas * 100, 1) if total_metricas else 0
-    metricas["pct_sin_datos"] = round(metricas["sin_datos"] / total_metricas * 100, 1) if total_metricas else 0
-
-    placas, total = db.listar_placas_gestion_masiva(
-        fecha_referencia, mayor_o_igual, q=q, filtro_estado=estado, pagina=pagina, por_pagina=POR_PAGINA
-    )
-    total_paginas = max((total + POR_PAGINA - 1) // POR_PAGINA, 1)
-    paginas_numeros = _construir_paginas(pagina, total_paginas)
-
-    ahora = datetime.now()
-    for p in placas:
-        ingreso = datetime.strptime(p["fecha_ingreso"][:19], "%Y-%m-%d %H:%M:%S")
-        p["antiguedad_dias"] = (ahora - ingreso).days
-
-    estudio = db.obtener_estudio_mas_reciente()
-    if estudio:
-        estudio["pendientes"] = max(estudio["total_placas"] - estudio["procesadas"], 0)
-        estudio["progreso_pct"] = (
-            round(estudio["procesadas"] / estudio["total_placas"] * 100, 1)
-            if estudio["total_placas"] else 0
-        )
-    cola_estudio = db.listar_cola_estudio(estudio["id"]) if estudio else []
-
-    detalle = None
-    if placa_seleccionada:
-        vehiculo = db.buscar_placa(placa_seleccionada)
-        if vehiculo:
-            estado_info, snapshot = calcular_estado_informacion(vehiculo["placa"])
-            detalle = {
-                "vehiculo": vehiculo,
-                "estado_informacion": estado_info,
-                "snapshot": snapshot,
-                "datos": _parsear_datos(snapshot),
-            }
-
+    f = _filtros_de(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
+    conteos = estudio_masivo.contar(f)
+    activo = estudio_masivo.estudio_activo()
+    aviso_fin = estudio_masivo.terminado_sin_ver()
+    if aviso_fin:
+        estudio_masivo.marcar_aviso_visto()
     return templates.TemplateResponse(
         request,
         "gestion_masiva.html",
         {
             "request": request,
             "usuario_actual": usuario_actual,
-            "periodos": PERIODOS,
-            "periodo_actual": periodo,
-            "q": q,
-            "estado_filtro": estado,
-            "pagina": pagina,
-            "por_pagina": POR_PAGINA,
-            "total_paginas": total_paginas,
-            "paginas_numeros": paginas_numeros,
-            "metricas": metricas,
-            "placas": placas,
-            "total_encontradas": total,
-            "estudio": estudio,
-            "cola_estudio": cola_estudio,
-            "placa_seleccionada": placa_seleccionada,
-            "detalle": detalle,
+            "periodos": {"toda": "📚 Toda la base", **PERIODOS},
+            "anios": estudio_masivo.anios_disponibles(),
+            "barrido_anios": estudio_masivo.barrido_por_anio(),
+            "tarjetas": estudio_masivo.TARJETAS,
+            "filtros_lista": estudio_masivo.FILTROS_LISTA,
+            "alcances": estudio_masivo.ALCANCES,
+            "lotes": estudio_masivo.LOTES_PERMITIDOS,
+            "pausas": estudio_masivo.PAUSAS_PERMITIDAS_MIN,
+            "marcar_primeras": MARCAR_PRIMERAS,
+            "motivos_baja": db.MOTIVOS_BAJA,
+            "conteos": conteos,
+            "estudio": estudio_masivo.progreso(activo["id"]) if activo else None,
+            "aviso_fin": aviso_fin,
+            "historial": estudio_masivo.historial(10),
+            "placa_seleccionada": placa_seleccionada.strip().upper(),
+            "detalle": _detalle_placa(placa_seleccionada) if placa_seleccionada else None,
             "ahora": datetime.now(),
             "mensaje": mensaje,
             "tipo_mensaje": tipo,
             "ruta_activa": "gestion_masiva",
+            **_contexto_lista(f, pagina),
         },
     )
 
 
-def _volver_con_filtros(periodo, q, estado, pagina, placa_seleccionada, mensaje, tipo):
-    from urllib.parse import quote
-    partes = [f"periodo={quote(periodo)}"]
-    if q:
-        partes.append(f"q={quote(q)}")
-    if estado:
-        partes.append(f"estado={quote(estado)}")
-    if pagina and pagina != 1:
-        partes.append(f"pagina={pagina}")
-    if placa_seleccionada:
-        partes.append(f"placa_seleccionada={quote(placa_seleccionada)}")
-    partes.append(f"mensaje={quote(mensaje)}")
-    partes.append(f"tipo={quote(tipo)}")
-    from fastapi.responses import RedirectResponse
-    from starlette.status import HTTP_303_SEE_OTHER
-    return RedirectResponse(url="/gestion-masiva?" + "&".join(partes), status_code=HTTP_303_SEE_OTHER)
-
-
-@router.post("/gestion-masiva/placa/{placa}/priorizar")
-def priorizar_placa(
-    placa: str,
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    pagina: int = Form(1),
+@router.get("/gestion-masiva/filas")
+def gestion_masiva_filas(
+    request: Request,
     usuario_actual: dict = Depends(usuarios.requerir_admin),
+    periodo: str = "toda", anio: str = "", orden: str = "reciente", q: str = "", grado: str = "",
+    tarjeta: str = "", sin_revisar: str = "", acreedor: str = "", pagina: int = 1,
 ):
-    """
-    Etapa 5 §21-24: da prioridad alta a una placa sobre la cola del
-    estudio más reciente. Si esa placa no tiene información local
-    (SIN_DATOS) o está desactualizada, esto es también lo que hoy
-    representa "ejecutar consulta prioritaria" (§23): no hay ninguna
-    fuente externa real todavía, así que priorizarla en la cola es toda
-    la preparación de arquitectura que corresponde a esta etapa.
-    """
-    placa = placa.strip().upper()
-    vehiculo = db.buscar_placa(placa)
-    if vehiculo is None:
-        return _volver_con_filtros(periodo, q, estado, pagina, "", f"La placa {placa} no existe.", "error")
+    """Búsqueda en vivo: solo las filas, la paginación y los conteos."""
+    import estudio_masivo
 
-    estudio = db.obtener_estudio_mas_reciente()
-    if estudio is None or estudio["estado"] in ("CANCELADO", "COMPLETADO"):
-        return _volver_con_filtros(
-            periodo, q, estado, pagina, placa,
-            "No hay ningún estudio masivo en curso para priorizar esta placa. Inicia un estudio primero.",
-            "error",
-        )
+    f = _filtros_de(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
+    ctx = _contexto_lista(f, pagina)
+    html = templates.get_template("_gm_filas.html").render({**ctx, "request": request, "placa_seleccionada": ""})
+    return JSONResponse({"html": html, "total": ctx["total_filtradas"], "conteos": estudio_masivo.contar(f)})
 
-    resultado = db.priorizar_placa_en_cola(estudio["id"], placa)
-    db.registrar_log(
-        usuario_actual["id"], "PLACA_PRIORIZADA", placa_afectada=placa,
-        observaciones=f"Placa {resultado} con prioridad alta en el estudio #{estudio['id']}.",
-    )
-    return _volver_con_filtros(periodo, q, estado, pagina, placa, f"La placa {placa} quedó con prioridad alta.", "exito")
+
+def _placas_seleccionadas(modo: str, placas: str, n: int, f: dict) -> list:
+    """Las placas de una acción de grupo: las marcadas a mano, las N
+    primeras del filtro, o todas las del filtro."""
+    import estudio_masivo
+
+    if modo == "filtro":
+        return estudio_masivo.placas_del_filtro(f)
+    if modo == "primeras":
+        return estudio_masivo.placas_del_filtro(f, n if n in MARCAR_PRIMERAS else MARCAR_PRIMERAS[0])
+    vistas = []
+    for p in (placas or "").replace("\n", ",").split(","):
+        p = p.strip().upper()
+        if p and p not in vistas:
+            vistas.append(p)
+    return vistas
+
+
+def _seleccion_desde_form(modo, placas, n, periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor):
+    f = _filtros_de(periodo, anio, orden, q, grado, tarjeta, sin_revisar, acreedor)
+    return f, _placas_seleccionadas(modo, placas, n, f)
+
+
+_CAMPOS_SELECCION = ("modo", "placas", "n", "periodo", "anio", "orden", "q", "grado", "tarjeta", "sin_revisar", "acreedor")
+
+
+async def _leer_seleccion(request: Request) -> tuple:
+    form = await request.form()
+    datos = {k: form.get(k, "") for k in _CAMPOS_SELECCION}
+    try:
+        datos["n"] = int(datos["n"] or 0)
+    except ValueError:
+        datos["n"] = 0
+    f, placas = _seleccion_desde_form(**datos)
+    return form, f, placas
+
+
+@router.post("/gestion-masiva/estudio/revisar")
+async def revisar_estudio(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    """Antes de arrancar: cuántas, cuántas tienen datos de menos de 7 días
+    (se omiten salvo la casilla) y, para JUDICIAL, cuántas necesitan
+    primero su RGM."""
+    import estudio_masivo
+
+    form, _f, placas = await _leer_seleccion(request)
+    alcance = form.get("alcance", "RGM")
+    if alcance not in estudio_masivo.ALCANCES:
+        return JSONResponse({"error": "Elige RGM, JUDICIAL o RGM + JUDICIAL."}, status_code=400)
+    r = estudio_masivo.revisar_antes_de_iniciar(placas, alcance)
+    return JSONResponse({"total": r["total"], "n_recientes": r["n_recientes"],
+                         "sin_rgm_para_judicial": r["sin_rgm_para_judicial"],
+                         "en_marcha": estudio_masivo.estudio_activo() is not None})
 
 
 @router.post("/gestion-masiva/estudio/iniciar")
-def iniciar_estudio(
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    usuario_actual: dict = Depends(usuarios.requerir_admin),
-):
-    periodo = _periodo_valido(periodo)
-    mayor_o_igual, fecha_referencia = calcular_condicion_periodo(periodo)
-    placas = db.listar_todas_las_placas_periodo(fecha_referencia, mayor_o_igual, q=q, filtro_estado=estado)
+async def iniciar_estudio(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
 
+    form, f, placas = await _leer_seleccion(request)
+    alcance = form.get("alcance", "RGM")
     if not placas:
-        return _volver_con_filtros(periodo, q, estado, 1, "", "No hay placas para estudiar con estos filtros.", "error")
+        return RedirectResponse(_url_filtros(f, mensaje="No marcaste ninguna placa.", tipo="error"), status_code=303)
+    try:
+        lote = int(form.get("lote") or estudio_masivo.ESTUDIO_LOTE)
+        pausa = int(form.get("pausa") or estudio_masivo.ESTUDIO_PAUSA_LOTE // 60)
+    except ValueError:
+        lote, pausa = estudio_masivo.ESTUDIO_LOTE, estudio_masivo.ESTUDIO_PAUSA_LOTE // 60
+    try:
+        r = estudio_masivo.iniciar(placas, alcance, usuario_actual["id"],
+                                   incluir_recientes=form.get("incluir_recientes") == "1",
+                                   lote=lote, pausa_min=pausa,
+                                   descripcion=f"{len(placas)} placa(s) marcadas")
+    except (estudio_masivo.EstudioEnMarcha, db.ValorInvalidoError) as e:
+        return RedirectResponse(_url_filtros(f, mensaje=str(e), tipo="error"), status_code=303)
+    return RedirectResponse(_url_filtros(f, mensaje=r["mensaje"], tipo="exito" if r["estudio_id"] else "info"),
+                            status_code=303)
 
-    estudio_id = db.crear_estudio(usuario_actual["id"], periodo, estado, q, placas)
-    db.registrar_log(
-        usuario_actual["id"], "ESTUDIO_INICIADO",
-        observaciones=(
-            f"Estudio #{estudio_id} iniciado. Período: {PERIODOS[periodo]}. "
-            f"Placas encoladas: {len(placas)}. Filtro estado: {estado or 'todos'}. Búsqueda: '{q}'."
-        ),
-    )
-    return _volver_con_filtros(periodo, q, estado, 1, "", f"Estudio masivo iniciado con {len(placas)} placa(s).", "exito")
+
+@router.get("/gestion-masiva/estudio/{estudio_id}/progreso")
+def progreso_estudio(estudio_id: int, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
+
+    datos = estudio_masivo.progreso(estudio_id)
+    if datos is None:
+        return JSONResponse({"error": "El estudio no existe."}, status_code=404)
+    return JSONResponse(datos)
 
 
-@router.post("/gestion-masiva/estudio/{estudio_id}/procesar-lote")
-def procesar_lote_estudio(
-    estudio_id: int,
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    usuario_actual: dict = Depends(usuarios.requerir_admin),
-):
-    """
-    Procesa un LOTE ACOTADO (TAMANO_LOTE_ESTUDIO) de la cola, nunca todo
-    de una vez (Etapa 5 §25: nada de loops gigantes dentro de una
-    petición HTTP). El frontend reenvía este POST automáticamente hasta
-    que el estudio se completa, se pausa o se cancela.
-
-    "Procesar" en esta etapa significa resolver el estado de información
-    LOCAL de cada placa (sin inventar ni llamar a ninguna fuente
-    externa real, que todavía no existe): es exactamente lo que ya se
-    haría al mostrar su ficha, solo que aquí se hace en lote y se marca
-    el ítem de cola como COMPLETADO para que el progreso avance.
-    """
+def _accion_estudio(estudio_id: int, estados_validos: tuple, error: str):
     estudio = db.obtener_estudio(estudio_id)
-    if estudio is None:
-        return _volver_con_filtros(periodo, q, estado, 1, "", "El estudio indicado no existe.", "error")
-
-    if estudio["estado"] != "EN_PROGRESO":
-        return _volver_con_filtros(periodo, q, estado, 1, "", "El estudio no está en progreso: no se procesó ningún lote.", "info")
-
-    lote = db.tomar_siguiente_lote(estudio_id, TAMANO_LOTE_ESTUDIO)
-
-    if not lote:
-        db.cambiar_estado_estudio(estudio_id, "COMPLETADO")
-        db.registrar_log(usuario_actual["id"], "ESTUDIO_COMPLETADO", observaciones=f"Estudio #{estudio_id} completado.")
-        return _volver_con_filtros(periodo, q, estado, 1, "", "Estudio masivo completado.", "exito")
-
-    procesadas_lote, errores_lote = 0, 0
-    for item in lote:
-        vehiculo = db.buscar_placa(item["placa"])
-        if vehiculo is None:
-            db.marcar_item_cola(item["id"], "ERROR", error_detalle="La placa ya no existe en el inventario.")
-            errores_lote += 1
-            continue
-        calcular_estado_informacion(item["placa"])  # resuelve/toca el estado local, no inventa datos
-        db.marcar_item_cola(item["id"], "COMPLETADO")
-        procesadas_lote += 1
-
-    db.incrementar_contadores_estudio(estudio_id, procesadas_delta=procesadas_lote, con_error_delta=errores_lote)
-    db.registrar_log(
-        usuario_actual["id"], "ESTUDIO_LOTE_PROCESADO",
-        observaciones=f"Estudio #{estudio_id}: lote de {len(lote)} procesado ({procesadas_lote} ok, {errores_lote} con error).",
-    )
-    return _volver_con_filtros(periodo, q, estado, 1, "", "", "info")
+    if estudio is None or estudio["estado"] not in estados_validos:
+        return JSONResponse({"error": error}, status_code=400)
+    return None
 
 
 @router.post("/gestion-masiva/estudio/{estudio_id}/pausar")
-def pausar_estudio(
-    estudio_id: int,
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    usuario_actual: dict = Depends(usuarios.requerir_admin),
-):
-    estudio = db.obtener_estudio(estudio_id)
-    if estudio is None or estudio["estado"] != "EN_PROGRESO":
-        return _volver_con_filtros(periodo, q, estado, 1, "", "Solo se puede pausar un estudio en progreso.", "error")
+def pausar_estudio(estudio_id: int, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
 
-    db.cambiar_estado_estudio(estudio_id, "PAUSADO")
-    db.registrar_log(usuario_actual["id"], "ESTUDIO_PAUSADO", observaciones=f"Estudio #{estudio_id} pausado.")
-    return _volver_con_filtros(periodo, q, estado, 1, "", "Estudio pausado.", "info")
+    fallo = _accion_estudio(estudio_id, ("EN_PROGRESO",), "Solo se puede pausar un estudio en progreso.")
+    if fallo:
+        return fallo
+    estudio_masivo.pausar(estudio_id, usuario_actual["id"])
+    return JSONResponse(estudio_masivo.progreso(estudio_id))
 
 
 @router.post("/gestion-masiva/estudio/{estudio_id}/reanudar")
-def reanudar_estudio(
-    estudio_id: int,
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    usuario_actual: dict = Depends(usuarios.requerir_admin),
-):
-    estudio = db.obtener_estudio(estudio_id)
-    if estudio is None or estudio["estado"] != "PAUSADO":
-        return _volver_con_filtros(periodo, q, estado, 1, "", "Solo se puede reanudar un estudio pausado.", "error")
+def reanudar_estudio(estudio_id: int, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
 
-    db.cambiar_estado_estudio(estudio_id, "EN_PROGRESO")
-    db.registrar_log(usuario_actual["id"], "ESTUDIO_REANUDADO", observaciones=f"Estudio #{estudio_id} reanudado.")
-    return _volver_con_filtros(periodo, q, estado, 1, "", "Estudio reanudado.", "exito")
+    fallo = _accion_estudio(estudio_id, ("PAUSADO",), "Solo se puede reanudar un estudio pausado.")
+    if fallo:
+        return fallo
+    estudio_masivo.reanudar(estudio_id, usuario_actual["id"])
+    return JSONResponse(estudio_masivo.progreso(estudio_id))
 
 
 @router.post("/gestion-masiva/estudio/{estudio_id}/cancelar")
-def cancelar_estudio(
-    estudio_id: int,
-    confirmar: str = Form(""),
-    periodo: str = Form(PERIODO_POR_DEFECTO),
-    q: str = Form(""),
-    estado: str = Form(""),
-    usuario_actual: dict = Depends(usuarios.requerir_admin),
-):
+def cancelar_estudio(estudio_id: int, confirmar: str = Form(""),
+                     usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
+
     if confirmar != "SI":
-        return _volver_con_filtros(periodo, q, estado, 1, "", "Cancelación rechazada: falta confirmación manual explícita.", "error")
+        return JSONResponse({"error": "Falta confirmar la cancelación."}, status_code=400)
+    fallo = _accion_estudio(estudio_id, ("EN_PROGRESO", "PAUSADO"), "Este estudio no se puede cancelar.")
+    if fallo:
+        return fallo
+    estudio_masivo.cancelar(estudio_id, usuario_actual["id"])
+    return JSONResponse(estudio_masivo.progreso(estudio_id))
 
-    estudio = db.obtener_estudio(estudio_id)
-    if estudio is None or estudio["estado"] not in ("EN_PROGRESO", "PAUSADO"):
-        return _volver_con_filtros(periodo, q, estado, 1, "", "Este estudio no se puede cancelar.", "error")
 
-    # Cancelar NUNCA borra cola_estudio ni sus resultados/errores (Etapa 5 §29).
-    db.cambiar_estado_estudio(estudio_id, "CANCELADO")
-    db.registrar_log(usuario_actual["id"], "ESTUDIO_CANCELADO", observaciones=f"Estudio #{estudio_id} cancelado por el Admin.")
-    return _volver_con_filtros(periodo, q, estado, 1, "", "Estudio cancelado. Los resultados obtenidos se conservan.", "info")
+@router.post("/gestion-masiva/placa/{placa}/priorizar")
+def priorizar_placa(placa: str, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    """[Priorizar]: la placa pasa al frente del estudio en marcha (si no
+    estaba en él, se agrega al frente)."""
+    import estudio_masivo
+
+    placa = placa.strip().upper()
+    if db.buscar_placa(placa) is None:
+        return JSONResponse({"error": f"La placa {placa} no existe."}, status_code=404)
+    activo = estudio_masivo.estudio_activo()
+    if activo is None:
+        return JSONResponse({"error": "No hay ningún estudio en marcha. Márcala y pulsa «Consultar las marcadas»."},
+                            status_code=400)
+    resultado = estudio_masivo.priorizar(activo["id"], placa)
+    db.registrar_log(usuario_actual["id"], "PLACA_PRIORIZADA", placa_afectada=placa,
+                     observaciones=f"Placa {resultado} al frente del estudio #{activo['id']}.")
+    return JSONResponse({"ok": True, "mensaje": f"{placa} pasa al frente del estudio."})
+
+
+@router.post("/gestion-masiva/grupo/revisada")
+async def grupo_marcar_revisada(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
+
+    _form, f, placas = await _leer_seleccion(request)
+    n = estudio_masivo.marcar_revisadas(placas, usuario_actual["id"])
+    return RedirectResponse(_url_filtros(f, mensaje=f"{n} placa(s) marcadas como revisadas.", tipo="exito"),
+                            status_code=303)
+
+
+@router.post("/gestion-masiva/grupo/baja")
+async def grupo_dar_de_baja(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    """Dar de baja las marcadas (con confirmación y motivo, igual que la
+    Baja masiva: copia de la base antes y un solo log)."""
+    form, f, placas = await _leer_seleccion(request)
+    if form.get("confirmar") != "SI":
+        return RedirectResponse(_url_filtros(f, mensaje="Falta confirmar la baja.", tipo="error"), status_code=303)
+    motivo = form.get("motivo") or ""
+    if motivo not in db.MOTIVOS_BAJA:
+        return RedirectResponse(_url_filtros(f, mensaje="Elige el motivo de la baja.", tipo="error"), status_code=303)
+    resumen = ejecutar_operacion_masiva(placas, "baja", usuario_actual["id"], origen="Estudio masivo",
+                                        motivo=motivo, detalle=(form.get("detalle") or "").strip() or None)
+    return RedirectResponse(_url_filtros(f, mensaje=f"{len(resumen['aplicables'])} placa(s) dadas de baja.", tipo="exito"),
+                            status_code=303)
+
+
+def _respuesta_excel(contenido: bytes, nombre: str):
+    from fastapi.responses import Response
+    return Response(contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@router.post("/gestion-masiva/grupo/excel")
+async def grupo_excel(request: Request, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    """Excel de las marcadas (o de todo el filtro con modo=filtro)."""
+    import estudio_masivo
+
+    _form, _f, placas = await _leer_seleccion(request)
+    marca = datetime.now().strftime("%Y%m%d-%H%M")
+    return _respuesta_excel(estudio_masivo.generar_excel(placas), f"estudio-masivo-{marca}.xlsx")
+
+
+@router.get("/gestion-masiva/estudio/{estudio_id}/excel")
+def estudio_excel(estudio_id: int, usuario_actual: dict = Depends(usuarios.requerir_admin)):
+    import estudio_masivo
+
+    with db.get_connection() as conn:
+        placas = [x["placa"] for x in conn.execute(
+            "SELECT placa FROM cola_estudio WHERE estudio_id = ? ORDER BY prioridad DESC, orden", (estudio_id,))]
+    return _respuesta_excel(estudio_masivo.generar_excel(placas), f"estudio-{estudio_id}.xlsx")
 
 
 # ---------------------------------------------------------------------------
