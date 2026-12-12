@@ -888,6 +888,9 @@ INDICES_VELOCIDAD = {
     "idx_vehiculos_estado_fecha": "vehiculos (estado, fecha_ingreso)",
     "idx_logs_placa_fecha": "logs_auditoria (placa_afectada, fecha_hora)",
     "idx_snapshots_placa_fuente_fecha": "snapshots_placa (placa, fuente, creado_en)",
+    # Prompt 27 A2: "Estudiadas" de Hoy (COUNT con rgm_actualizado_en) sin
+    # recorrer la tabla.
+    "idx_vehiculos_estado_rgm": "vehiculos (estado, rgm_actualizado_en)",
 }
 
 
@@ -1179,6 +1182,130 @@ def _migrar_acreedor_carga_prompt21d():
     acreedores.actualizar_carga()
 
 
+# ---------------------------------------------------------------------------
+# Prompt 27 A2: resumen_estudio -- una fila por placa (activa o no) con lo
+# que cuentan y filtran Estudio masivo y las tarjetas de acreedor, para no
+# unir vehiculos + resumen_placa + placas_revisadas (109.000 filas) en cada
+# página. La mantienen triggers en cada escritura de esas tres tablas, y se
+# rehace entera al arrancar (por si algo la desvió). El grado NO se guarda:
+# cambia con el día (sale de fecha_ingreso y grado_asignado al consultar).
+# ---------------------------------------------------------------------------
+
+RESUMEN_ESTUDIO_TABLA_SQL = """
+CREATE TABLE IF NOT EXISTS resumen_estudio (
+    placa               TEXT PRIMARY KEY,
+    estado              TEXT,
+    fecha_ingreso       TEXT,
+    grado_asignado      INTEGER,
+    rgm_en              TEXT,
+    judicial_en         TEXT,
+    error_en            TEXT,
+    procesos            INTEGER NOT NULL DEFAULT 0,
+    tiene_rgm           INTEGER NOT NULL DEFAULT 0,
+    tiene_judicial      INTEGER NOT NULL DEFAULT 0,
+    demanda_financiera  INTEGER NOT NULL DEFAULT 0,
+    revisada            INTEGER NOT NULL DEFAULT 0,
+    acreedor            TEXT,
+    acreedor_fuente     TEXT,
+    acreedor_clave      TEXT NOT NULL DEFAULT '__sin__'
+);
+CREATE INDEX IF NOT EXISTS idx_resumen_estudio_estado_fecha ON resumen_estudio (estado, fecha_ingreso, revisada);
+CREATE INDEX IF NOT EXISTS idx_resumen_estudio_estado_acreedor
+    ON resumen_estudio (estado, acreedor_clave, acreedor_fuente);
+"""
+
+# La fila de una placa sale de sus tres tablas (misma regla que antes en
+# estudio_masivo y acreedores: el RGM manda; sin RGM, el banco de la carga).
+_RESUMEN_ESTUDIO_SELECT = """
+SELECT v.placa, v.estado, v.fecha_ingreso, v.grado_asignado,
+       r.rgm_en, r.judicial_en, r.error_en, COALESCE(r.procesos, 0),
+       r.rgm_en IS NOT NULL, r.judicial_en IS NOT NULL, COALESCE(r.procesos_financiera, 0) > 0,
+       (r.rgm_en IS NOT NULL OR r.judicial_en IS NOT NULL OR pr.placa IS NOT NULL),
+       CASE WHEN r.rgm_en IS NOT NULL THEN r.acreedor ELSE r.acreedor_carga END,
+       CASE WHEN r.rgm_en IS NOT NULL THEN (CASE WHEN r.acreedor IS NOT NULL THEN 'rgm' END)
+            WHEN r.acreedor_carga IS NOT NULL THEN 'carga' END,
+       CASE WHEN r.rgm_en IS NOT NULL AND r.acreedor IS NULL THEN '__ninguno__'
+            WHEN (CASE WHEN r.rgm_en IS NOT NULL THEN r.acreedor ELSE r.acreedor_carga END) IS NULL THEN '__sin__'
+            ELSE (CASE WHEN r.rgm_en IS NOT NULL THEN r.acreedor ELSE r.acreedor_carga END) END
+FROM vehiculos v
+LEFT JOIN resumen_placa r ON r.placa = v.placa
+LEFT JOIN placas_revisadas pr ON pr.placa = v.placa
+"""
+_RESUMEN_ESTUDIO_COLUMNAS = ("placa, estado, fecha_ingreso, grado_asignado, rgm_en, judicial_en, error_en, procesos, "
+                             "tiene_rgm, tiene_judicial, demanda_financiera, revisada, acreedor, acreedor_fuente, "
+                             "acreedor_clave")
+
+
+def _refrescar_resumen_estudio_sql(placa: str) -> str:
+    # DELETE + INSERT (no INSERT OR REPLACE): dentro de un trigger, el "OR"
+    # de la sentencia de afuera (p. ej. INSERT OR IGNORE) reemplaza el del
+    # trigger y la fila vieja quedaría sin cambiar.
+    return (f"DELETE FROM resumen_estudio WHERE placa = {placa};\n"
+            f"    INSERT INTO resumen_estudio ({_RESUMEN_ESTUDIO_COLUMNAS}) {_RESUMEN_ESTUDIO_SELECT}"
+            f" WHERE v.placa = {placa};")
+
+
+# (nombre, cuándo, qué placas refrescar)
+_RESUMEN_ESTUDIO_TRIGGERS = (
+    ("vehiculos_alta", "AFTER INSERT ON vehiculos", ("NEW.placa",)),
+    ("vehiculos_cambio", "AFTER UPDATE OF placa, estado, fecha_ingreso, grado_asignado ON vehiculos",
+     ("OLD.placa", "NEW.placa")),
+    ("vehiculos_borrado", "AFTER DELETE ON vehiculos", ("OLD.placa",)),
+    ("resumen_alta", "AFTER INSERT ON resumen_placa", ("NEW.placa",)),
+    ("resumen_cambio", "AFTER UPDATE ON resumen_placa", ("OLD.placa", "NEW.placa")),
+    ("resumen_borrado", "AFTER DELETE ON resumen_placa", ("OLD.placa",)),
+    ("revisada_alta", "AFTER INSERT ON placas_revisadas", ("NEW.placa",)),
+    ("revisada_cambio", "AFTER UPDATE ON placas_revisadas", ("OLD.placa", "NEW.placa")),
+    ("revisada_borrado", "AFTER DELETE ON placas_revisadas", ("OLD.placa",)),
+)
+PREFIJO_TRIGGERS_RESUMEN_ESTUDIO = "trg_resumen_estudio_"
+
+
+def quitar_triggers_resumen_estudio(conn):
+    """Quita los triggers de resumen_estudio (se vuelven a crear al
+    arrancar). SQLite no deja quitar una columna que un trigger usa."""
+    for (nombre,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE ?",
+                                  (PREFIJO_TRIGGERS_RESUMEN_ESTUDIO + "%",)).fetchall():
+        conn.execute(f"DROP TRIGGER IF EXISTS {nombre}")
+
+
+def _crear_triggers_resumen_estudio(conn):
+    """Los crea de nuevo cada vez (DROP + CREATE): si la regla cambia en
+    una versión nueva, la base usa la nueva al arrancar."""
+    quitar_triggers_resumen_estudio(conn)
+    for nombre, cuando, placas in _RESUMEN_ESTUDIO_TRIGGERS:
+        cuerpo = "\n    ".join(_refrescar_resumen_estudio_sql(p) for p in dict.fromkeys(placas))
+        conn.execute(f"CREATE TRIGGER {PREFIJO_TRIGGERS_RESUMEN_ESTUDIO}{nombre} {cuando}\nBEGIN\n    {cuerpo}\nEND")
+
+
+def reconstruir_resumen_estudio() -> int:
+    """Rehace resumen_estudio entera desde vehiculos + resumen_placa +
+    placas_revisadas. Devuelve cuántas filas quedaron."""
+    with get_connection() as conn:
+        conn.execute("DELETE FROM resumen_estudio")
+        conn.execute(f"INSERT INTO resumen_estudio ({_RESUMEN_ESTUDIO_COLUMNAS}) {_RESUMEN_ESTUDIO_SELECT}")
+        return conn.execute("SELECT COUNT(*) FROM resumen_estudio").fetchone()[0]
+
+
+def _migrar_resumen_estudio_prompt27():
+    """
+    Prompt 27 A2 (aditiva; copia de la base antes, solo la vez que la tabla
+    no existe): crea resumen_estudio con sus índices. En CADA arranque
+    vuelve a crear los triggers y la rehace entera (~1 s con 109.000
+    placas), así nunca queda desviada de las tablas de verdad.
+    """
+    with get_connection() as conn:
+        existe = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'resumen_estudio'").fetchone() is not None
+        hay_filas = conn.execute("SELECT 1 FROM vehiculos LIMIT 1").fetchone() is not None
+    if not existe and hay_filas:
+        respaldar_base("antes-resumen-estudio-prompt27")
+    with get_connection() as conn:
+        conn.executescript(RESUMEN_ESTUDIO_TABLA_SQL)
+        _crear_triggers_resumen_estudio(conn)
+    reconstruir_resumen_estudio()
+
+
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
@@ -1213,6 +1340,7 @@ def inicializar_db():
     _migrar_estudio_prompt10()
     _migrar_acreedores_prompt21c()
     _migrar_acreedor_carga_prompt21d()
+    _migrar_resumen_estudio_prompt27()
     _migrar_indices_velocidad()
     _migrar_backfill_rgm_a_vehiculos()
     optimizar_db()

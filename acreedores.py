@@ -219,22 +219,21 @@ def condicion_sql(acreedor: str) -> tuple:
     return f"{EXPR_ACREEDOR} = ?", [acreedor]
 
 
-def contar(where: str = "v.estado = 'activo'", params: Optional[list] = None) -> list:
+def contar(where: str = "e.estado = 'activo'", params: Optional[list] = None) -> list:
     """[{"clave", "nombre", "n", "n_rgm", "n_carga"}] de mayor a menor, con
     "RGM sin acreedor" (si hay) y "Sin acreedor" al final. `n` cuenta las
     dos fuentes (Prompt 21d: "N por RGM · M según carga"). `where`/`params`:
-    filtros de la lista (estudio_masivo._where sin el acreedor)."""
+    filtros de la lista sobre `e` = resumen_estudio (estudio_masivo._where
+    sin el acreedor). Prompt 27 A2: la clave y la fuente ya vienen
+    calculadas en resumen_estudio (con índice), sin unir tablas."""
     params = params or []
     with db.get_connection() as conn:
         filas = conn.execute(
-            f"""SELECT CASE WHEN r.rgm_en IS NOT NULL AND r.acreedor IS NULL THEN '{RGM_SIN_ACREEDOR}'
-                            WHEN {EXPR_ACREEDOR} IS NULL THEN '{SIN_RGM}' ELSE {EXPR_ACREEDOR} END AS clave,
+            f"""SELECT e.acreedor_clave AS clave,
                        COUNT(*) AS n,
-                       SUM({EXPR_FUENTE} = 'rgm') AS n_rgm,
-                       SUM({EXPR_FUENTE} = 'carga') AS n_carga
-                FROM vehiculos v
-                LEFT JOIN resumen_placa r ON r.placa = v.placa
-                LEFT JOIN placas_revisadas pr ON pr.placa = v.placa
+                       SUM(e.acreedor_fuente = 'rgm') AS n_rgm,
+                       SUM(e.acreedor_fuente = 'carga') AS n_carga
+                FROM resumen_estudio e
                 WHERE {where} GROUP BY clave""", params).fetchall()
     con_nombre = sorted((f for f in filas if f["clave"] not in (SIN_RGM, RGM_SIN_ACREEDOR)),
                         key=lambda f: (-f["n"], f["clave"]))
@@ -260,15 +259,18 @@ def placas_de(acreedor: str, limite: Optional[int] = None, desde: int = 0) -> tu
     primero. Cada fila: placa, fecha_ingreso, grado, vehículo."""
     import camara
 
-    cond, params = condicion_sql(acreedor)
-    base = f"""FROM vehiculos v LEFT JOIN resumen_placa r ON r.placa = v.placa
-               WHERE v.estado = 'activo' AND {cond}"""
+    # Prompt 27 A2: se filtra y ordena en resumen_estudio (índice por
+    # acreedor); solo las filas que salen se unen con vehiculos.
+    params = [acreedor]
+    donde = "WHERE e.estado = 'activo' AND e.acreedor_clave = ?"
     with db.get_connection() as conn:
-        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM resumen_estudio e {donde}", params).fetchone()[0]
         sql = f"""SELECT v.placa, v.fecha_ingreso, v.grado_asignado, v.marca, v.linea, v.modelo, r.rgm_en,
                          r.procesos_financiera, v.deudor_nombre, v.deudor_documento,
                          {EXPR_ACREEDOR} AS acreedor, {EXPR_FUENTE} AS fuente
-                  {base} ORDER BY v.fecha_ingreso DESC, v.placa"""
+                  FROM resumen_estudio e JOIN vehiculos v ON v.placa = e.placa
+                  LEFT JOIN resumen_placa r ON r.placa = e.placa
+                  {donde} ORDER BY e.fecha_ingreso DESC, e.placa"""
         if limite:
             sql += f" LIMIT {int(limite)} OFFSET {int(desde)}"
         filas = [dict(f) for f in conn.execute(sql, params)]

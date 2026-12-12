@@ -71,21 +71,25 @@ FILTROS_LISTA = {
     "sin_procesos": "Sin procesos",
     "con_error": "Con error",
 }
+# Prompt 27 A2: conteos, filtros y orden salen de resumen_estudio (`e`, una
+# fila por placa mantenida por triggers, ver database.py); solo la página
+# que se muestra une vehiculos/resumen_placa/placas_revisadas.
 _COND_TARJETA = {
-    "sin_rgm": "r.rgm_en IS NULL",
-    "con_rgm": "r.rgm_en IS NOT NULL",
-    "con_rgm_sin_judicial": "r.rgm_en IS NOT NULL AND r.judicial_en IS NULL",
-    "financiera": "COALESCE(r.procesos_financiera, 0) > 0",
-    "con_error": "r.error_en IS NOT NULL",
-    "sin_judicial": "r.judicial_en IS NULL",
-    "sin_procesos": "r.judicial_en IS NOT NULL AND COALESCE(r.procesos, 0) = 0",
+    "sin_rgm": "e.tiene_rgm = 0",
+    "con_rgm": "e.tiene_rgm = 1",
+    "con_rgm_sin_judicial": "e.tiene_rgm = 1 AND e.tiene_judicial = 0",
+    "financiera": "e.demanda_financiera = 1",
+    "con_error": "e.error_en IS NOT NULL",
+    "sin_judicial": "e.tiene_judicial = 0",
+    "sin_procesos": "e.tiene_judicial = 1 AND e.procesos = 0",
 }
-_EXPR_REVISADA = "(r.rgm_en IS NOT NULL OR r.judicial_en IS NOT NULL OR pr.placa IS NOT NULL)"
 
-_FROM = """
-    FROM vehiculos v
-    LEFT JOIN resumen_placa r ON r.placa = v.placa
-    LEFT JOIN placas_revisadas pr ON pr.placa = v.placa
+_FROM = " FROM resumen_estudio e "
+_FROM_LISTA = """
+    FROM resumen_estudio e
+    JOIN vehiculos v ON v.placa = e.placa
+    LEFT JOIN resumen_placa r ON r.placa = e.placa
+    LEFT JOIN placas_revisadas pr ON pr.placa = e.placa
 """
 
 
@@ -193,38 +197,32 @@ def _where(f: dict, con_tarjeta: bool = True, hoy: Optional[date] = None) -> tup
     import camara
     import gestion_masiva
 
-    partes = ["v.estado = 'activo'"]
+    partes = ["e.estado = 'activo'"]
     params = []
     if f["periodo"] != "toda" and f["periodo"] in gestion_masiva.PERIODOS:
         mayor_o_igual, referencia = gestion_masiva.calcular_condicion_periodo(f["periodo"])
-        partes.append(f"v.fecha_ingreso {'>=' if mayor_o_igual else '<='} ?")
+        partes.append(f"e.fecha_ingreso {'>=' if mayor_o_igual else '<='} ?")
         params.append(referencia)
     if f["anio"]:
-        partes.append("v.fecha_ingreso >= ? AND v.fecha_ingreso < ?")
+        partes.append("e.fecha_ingreso >= ? AND e.fecha_ingreso < ?")
         params += [f"{f['anio']}-01-01", f"{int(f['anio']) + 1}-01-01"]
     if f["q"]:
-        partes.append("UPPER(v.placa) LIKE ?")
+        partes.append("UPPER(e.placa) LIKE ?")
         params.append(f"%{f['q']}%")
     if f["grado"]:
         expr, p = camara.sql_grado_placa(hoy)
-        partes.append(f"{expr.replace('grado_asignado', 'v.grado_asignado').replace('fecha_ingreso', 'v.fecha_ingreso')} = ?")
+        partes.append(f"{expr.replace('grado_asignado', 'e.grado_asignado').replace('fecha_ingreso', 'e.fecha_ingreso')} = ?")
         params += p + [f["grado"]]
     if f.get("acreedor"):
-        cond, p = _condicion_acreedor(f["acreedor"])
-        partes.append(cond)
-        params += p
+        # Prompt 21c punto 3: acreedor normalizado (o "Sin acreedor" /
+        # "RGM sin acreedor"), ya calculado en resumen_estudio.
+        partes.append("e.acreedor_clave = ?")
+        params.append(f["acreedor"])
     if con_tarjeta and f["tarjeta"]:
         partes.append(_COND_TARJETA[f["tarjeta"]])
     if con_tarjeta and f["sin_revisar"]:
-        partes.append(f"NOT {_EXPR_REVISADA}")
+        partes.append("e.revisada = 0")
     return " AND ".join(partes), params
-
-
-def _condicion_acreedor(acreedor: str) -> tuple:
-    """Filtro por acreedor normalizado (Prompt 21c punto 3)."""
-    import acreedores
-
-    return acreedores.condicion_sql(acreedor)
 
 
 def contar_acreedores(f: dict) -> list:
@@ -245,14 +243,14 @@ def contar(f: dict) -> dict:
     with db.get_connection() as conn:
         fila = conn.execute(
             f"""SELECT COUNT(*) AS total,
-                       SUM(r.rgm_en IS NOT NULL) AS con_rgm,
-                       SUM(r.rgm_en IS NOT NULL AND r.judicial_en IS NULL) AS con_rgm_sin_judicial,
-                       SUM(COALESCE(r.procesos_financiera, 0) > 0) AS financiera,
-                       SUM(r.error_en IS NOT NULL) AS con_error,
-                       SUM({_EXPR_REVISADA}) AS revisadas,
-                       SUM(r.placa IS NOT NULL AND julianday('now', 'localtime')
-                           - julianday(MAX(COALESCE(r.rgm_en, ''), COALESCE(r.judicial_en, ''))) <= {vigencia}) AS actualizadas,
-                       SUM(r.rgm_en IS NOT NULL OR r.judicial_en IS NOT NULL) AS con_datos
+                       SUM(e.tiene_rgm) AS con_rgm,
+                       SUM(e.tiene_rgm AND NOT e.tiene_judicial) AS con_rgm_sin_judicial,
+                       SUM(e.demanda_financiera) AS financiera,
+                       SUM(e.error_en IS NOT NULL) AS con_error,
+                       SUM(e.revisada) AS revisadas,
+                       SUM((e.tiene_rgm OR e.tiene_judicial) AND julianday('now', 'localtime')
+                           - julianday(MAX(COALESCE(e.rgm_en, ''), COALESCE(e.judicial_en, ''))) <= {vigencia}) AS actualizadas,
+                       SUM(e.tiene_rgm OR e.tiene_judicial) AS con_datos
                 {_FROM} WHERE {where}""",
             params,
         ).fetchone()
@@ -268,8 +266,8 @@ def barrido_por_anio() -> list:
     """"Barridas X de Y" por año de ingreso, de toda la base activa."""
     with db.get_connection() as conn:
         filas = conn.execute(
-            f"""SELECT substr(v.fecha_ingreso, 1, 4) AS anio, COUNT(*) AS total, SUM({_EXPR_REVISADA}) AS revisadas
-                {_FROM} WHERE v.estado = 'activo' GROUP BY anio ORDER BY anio DESC""").fetchall()
+            f"""SELECT substr(e.fecha_ingreso, 1, 4) AS anio, COUNT(*) AS total, SUM(e.revisada) AS revisadas
+                {_FROM} WHERE e.estado = 'activo' GROUP BY anio ORDER BY anio DESC""").fetchall()
     return [{"anio": f["anio"], "total": f["total"], "revisadas": int(f["revisadas"] or 0),
              "pct": round((f["revisadas"] or 0) * 100 / f["total"], 1) if f["total"] else 0} for f in filas]
 
@@ -284,7 +282,7 @@ _COLUMNAS_LISTA = f"""
     (CASE WHEN r.rgm_en IS NOT NULL THEN r.acreedor ELSE r.acreedor_carga END) AS acreedor,
     (CASE WHEN r.rgm_en IS NULL AND r.acreedor_carga IS NOT NULL THEN 'carga' END) AS acreedor_fuente, r.judicial_en, r.procesos, r.procesos_financiera,
     r.error_en, r.error_texto, pr.revisada_en AS revisada_manual_en, pr.usuario_id AS revisada_por,
-    {_EXPR_REVISADA} AS revisada
+    e.revisada
 """
 
 
@@ -293,14 +291,14 @@ def listar(f: dict, pagina: int = 1, por_pagina: int = 100) -> tuple:
     import camara
 
     where, params = _where(f)
-    orden = "v.fecha_ingreso ASC" if f["orden"] == "antiguo" else "v.fecha_ingreso DESC"
+    orden = "e.fecha_ingreso ASC" if f["orden"] == "antiguo" else "e.fecha_ingreso DESC"
     pagina = max(int(pagina or 1), 1)
     with db.get_connection() as conn:
         total = conn.execute(f"SELECT COUNT(*) {_FROM} WHERE {where}", params).fetchone()[0]
         filas = [dict(x) for x in conn.execute(
-            f"""SELECT {_COLUMNAS_LISTA}, u.nombre AS revisada_por_nombre {_FROM}
+            f"""SELECT {_COLUMNAS_LISTA}, u.nombre AS revisada_por_nombre {_FROM_LISTA}
                 LEFT JOIN usuarios u ON u.id = pr.usuario_id
-                WHERE {where} ORDER BY {orden}, v.placa LIMIT ? OFFSET ?""",
+                WHERE {where} ORDER BY {orden}, e.placa LIMIT ? OFFSET ?""",
             params + [por_pagina, (pagina - 1) * por_pagina]).fetchall()]
     ahora = datetime.now()
     for fila in filas:
@@ -327,8 +325,8 @@ def placas_del_filtro(f: dict, limite: Optional[int] = None) -> list:
     """Placas del filtro en el orden de la lista ("marcar 20/50/100
     primeras" y "todas las del filtro")."""
     where, params = _where(f)
-    orden = "v.fecha_ingreso ASC" if f["orden"] == "antiguo" else "v.fecha_ingreso DESC"
-    sql = f"SELECT v.placa {_FROM} WHERE {where} ORDER BY {orden}, v.placa"
+    orden = "e.fecha_ingreso ASC" if f["orden"] == "antiguo" else "e.fecha_ingreso DESC"
+    sql = f"SELECT e.placa {_FROM} WHERE {where} ORDER BY {orden}, e.placa"
     if limite:
         sql += f" LIMIT {int(limite)}"
     with db.get_connection() as conn:

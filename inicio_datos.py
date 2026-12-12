@@ -12,6 +12,7 @@ Equivalencias (la base no tiene "oficios" todavía):
 """
 
 import json
+import time
 from datetime import datetime, timedelta
 
 import database as db
@@ -45,6 +46,29 @@ def _fila_barra(nombre, href, segmentos):
     }
 
 
+# Prompt 27 A2: "En estudio" recorre las placas pendientes del estudio
+# masivo (hasta ~110.000): ~0,2 s. Se guarda 60 s por base (Hoy se abre y
+# se refresca seguido; un minuto de atraso en esa barra no importa).
+SEGUNDOS_CACHE_EN_ESTUDIO = 60
+_cache_en_estudio: dict = {}
+
+
+def _en_estudio_con_cache(conn, marcas: str) -> int:
+    clave = str(db.DB_PATH)
+    guardado = _cache_en_estudio.get(clave)
+    if guardado and time.monotonic() - guardado[0] < SEGUNDOS_CACHE_EN_ESTUDIO:
+        return guardado[1]
+    n = _uno(
+        conn,
+        f"""SELECT COUNT(*) FROM vehiculos v WHERE v.estado = 'activo' AND v.rgm_actualizado_en IS NULL
+            AND (v.placa IN (SELECT placa FROM rgm_cola WHERE estado IN ({marcas}))
+                 OR v.placa IN (SELECT placa FROM cola_estudio WHERE estado IN ({marcas})))""",
+        PENDIENTES_COLA + PENDIENTES_COLA,
+    )
+    _cache_en_estudio[clave] = (time.monotonic(), n)
+    return n
+
+
 def estado_base(ahora: datetime | None = None) -> list:
     """Tarjeta "Estado de la base": 3 filas con barra segmentada."""
     ahora = ahora or datetime.now()
@@ -53,13 +77,7 @@ def estado_base(ahora: datetime | None = None) -> list:
     with db.get_connection() as conn:
         activas = _uno(conn, "SELECT COUNT(*) FROM vehiculos WHERE estado = 'activo'")
         estudiadas = _uno(conn, "SELECT COUNT(*) FROM vehiculos WHERE estado = 'activo' AND rgm_actualizado_en IS NOT NULL")
-        en_estudio = _uno(
-            conn,
-            f"""SELECT COUNT(*) FROM vehiculos v WHERE v.estado = 'activo' AND v.rgm_actualizado_en IS NULL
-                AND (v.placa IN (SELECT placa FROM rgm_cola WHERE estado IN ({marcas}))
-                     OR v.placa IN (SELECT placa FROM cola_estudio WHERE estado IN ({marcas})))""",
-            PENDIENTES_COLA + PENDIENTES_COLA,
-        )
+        en_estudio = _en_estudio_con_cache(conn, marcas)
         en_cola = _uno(conn, f"SELECT COUNT(DISTINCT placa) FROM rgm_cola WHERE estado IN ({marcas})", PENDIENTES_COLA)
         judiciales = conn.execute(
             """SELECT s.placa, s.datos FROM snapshots_placa s

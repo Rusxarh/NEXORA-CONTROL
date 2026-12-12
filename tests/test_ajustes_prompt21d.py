@@ -153,6 +153,7 @@ def test_migracion_llena_el_acreedor_de_la_carga(cliente):
     admin = _admin("admin.d7")
     _cargar_con_banco("MIG010", "GM FINANCIAL COLOMBIA", admin["id"])
     with db.get_connection() as conn:
+        db.quitar_triggers_resumen_estudio(conn)  # una base de antes no los tenía
         conn.execute("DROP INDEX IF EXISTS idx_resumen_placa_acreedor_carga")
         conn.execute("ALTER TABLE resumen_placa DROP COLUMN acreedor_carga")
         conn.execute("ALTER TABLE resumen_placa DROP COLUMN banco_original")

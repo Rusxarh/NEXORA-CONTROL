@@ -103,6 +103,7 @@ def test_migracion_sobre_base_del_punto_2(cliente):
     _placa_con_rgm("MIG001", "BANCO FINANDINA S.A. BIC")
     with db.get_connection() as conn:
         conn.execute("DROP TABLE acreedores_equivalencias")
+        db.quitar_triggers_resumen_estudio(conn)  # una base de antes no los tenía
         conn.execute("DROP INDEX idx_resumen_placa_acreedor")
         conn.execute("ALTER TABLE resumen_placa DROP COLUMN acreedor")
     db._migrar_acreedores_prompt21c()
