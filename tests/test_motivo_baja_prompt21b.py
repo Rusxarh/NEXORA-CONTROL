@@ -6,7 +6,6 @@ Nombres, cédulas y teléfonos del chat son ficticios.
 """
 
 import json
-import pathlib
 import time
 
 import pytest
@@ -18,17 +17,6 @@ import nexcam_telegram
 import usuarios
 
 CLAVE = "clave-de-prueba-123"
-
-
-@pytest.fixture(autouse=True)
-def _nunca_la_base_real(request):
-    if "cliente" not in request.fixturenames and "bot" not in request.fixturenames:
-        original = db.DB_PATH
-        db.DB_PATH = pathlib.Path("Z:/prueba_sin_base/no_existe.db")
-        yield
-        db.DB_PATH = original
-    else:
-        yield
 
 
 @pytest.fixture()

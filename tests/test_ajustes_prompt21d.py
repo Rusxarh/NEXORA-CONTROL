@@ -8,7 +8,6 @@ grado_asignado; solo Grado 1/2/3 elegido a mano queda fijo) y acreedor
 
 import io
 import json
-import pathlib
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -21,17 +20,6 @@ import rgm_cola
 import usuarios
 
 CLAVE = "clave-de-prueba-123"
-
-
-@pytest.fixture(autouse=True)
-def _nunca_la_base_real(request):
-    if "cliente" not in request.fixturenames:
-        original = db.DB_PATH
-        db.DB_PATH = pathlib.Path("Z:/prueba_sin_base/no_existe.db")
-        yield
-        db.DB_PATH = original
-    else:
-        yield
 
 
 def _admin(username):

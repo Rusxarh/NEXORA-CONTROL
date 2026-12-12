@@ -8,7 +8,6 @@ prueba que no la use falla antes de escribir.
 
 import io
 import json
-import pathlib
 import random
 from datetime import datetime, timedelta
 
@@ -23,17 +22,6 @@ import usuarios
 
 CLAVE = "clave-de-prueba-123"
 T0 = 1_800_000_000.0  # reloj simulado (segundos)
-
-
-@pytest.fixture(autouse=True)
-def _nunca_la_base_real(request):
-    if "cliente" not in request.fixturenames:
-        original = db.DB_PATH
-        db.DB_PATH = pathlib.Path("Z:/prueba_sin_base/no_existe.db")
-        yield
-        db.DB_PATH = original
-    else:
-        yield
 
 
 @pytest.fixture

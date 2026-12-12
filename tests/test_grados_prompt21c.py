@@ -5,7 +5,6 @@ grado manual fijo, quién ve qué y el trabajo de medianoche. Base TEMPORAL
 (conftest); una prueba que no la use falla antes de escribir.
 """
 
-import pathlib
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -19,17 +18,6 @@ import usuarios
 
 CLAVE = "clave-de-prueba-123"
 HOY = datetime(2026, 12, 9, 10, 0, 0)
-
-
-@pytest.fixture(autouse=True)
-def _nunca_la_base_real(request):
-    if "cliente" not in request.fixturenames:
-        original = db.DB_PATH
-        db.DB_PATH = pathlib.Path("Z:/prueba_sin_base/no_existe.db")
-        yield
-        db.DB_PATH = original
-    else:
-        yield
 
 
 def _hace(dias: int) -> str:

@@ -5,7 +5,6 @@ Todo con placas y nombres ficticios en la base temporal (conftest), nunca
 la real. Ninguna prueba manda mensajes ni consulta portales externos.
 """
 
-import pathlib
 import time
 
 import pytest
@@ -19,19 +18,6 @@ import usuarios
 
 CLAVE = "clave-de-prueba-123"
 
-
-@pytest.fixture(autouse=True)
-def _nunca_la_base_real(request):
-    """Toda prueba de este archivo que toque la base usa `cliente` (base
-    temporal). Si alguna no lo hace, falla antes de escribir nada en
-    MasterPlacas.db."""
-    if "cliente" not in request.fixturenames:
-        original = db.DB_PATH
-        db.DB_PATH = pathlib.Path("Z:/prueba_sin_base/no_existe.db")
-        yield
-        db.DB_PATH = original
-    else:
-        yield
 
 # Chat de WhatsApp real ANONIMIZADO (nombres, números y placas cambiados):
 # horas, nombres, cédulas, "CANCELAR", guiones, placas pegadas, una moto y
