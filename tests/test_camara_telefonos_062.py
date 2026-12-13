@@ -104,5 +104,5 @@ def test_migracion_agrega_columnas_a_una_base_vieja_con_copia(tmp_path, monkeypa
     assert set(nexcam_db.COLUMNAS_CAMARA) <= columnas
     assert con.execute("SELECT brand FROM nexcam_dispositivos WHERE device_uuid='tel-viejo'").fetchone()[0] == "Motorola"
     con.close()
-    copias = list(tmp_path.glob("vieja.antes-camara-telefonos-0.6.2.bak"))
+    copias = list((tmp_path / "respaldos").glob("vieja.antes-camara-telefonos-0.6.2.bak"))
     assert len(copias) == 1

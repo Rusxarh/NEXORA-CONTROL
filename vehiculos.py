@@ -561,12 +561,13 @@ def _respaldar_antes_de_carga_archivo(nombre_archivo: str):
     filas -- antes de tocar la base, una copia con marca de tiempo. Nunca
     debe impedir la carga si la copia falla (por ejemplo, disco lleno)."""
     try:
-        import shutil
         from datetime import datetime
 
         marca = datetime.now().strftime("%Y%m%d-%H%M%S")
-        destino = db.DB_PATH.with_name(f"{db.DB_PATH.stem}.antes-carga-{marca}.bak")
-        shutil.copy2(db.DB_PATH, destino)
+        # Prompt 27 A3: a respaldos/ y con la API de copia de SQLite (con
+        # WAL, copiar el archivo podía dejar fuera lo más reciente).
+        if db.respaldar_base(f"antes-carga-{marca}") is None and db.DB_PATH.exists():
+            raise OSError("la copia no se pudo crear")
     except Exception as e:
         print(f'AVISO: no se pudo respaldar {db.DB_PATH.name} antes de cargar "{nombre_archivo}": {e}')
 

@@ -89,7 +89,7 @@ def test_migracion_de_indices_copia_antes_y_solo_una_vez(tmp_path, monkeypatch):
             conn.execute(f"DROP INDEX {nombre}")
 
     db._migrar_indices_velocidad()
-    respaldo = tmp_path / "base.antes-indices-prompt11.bak"
+    respaldo = tmp_path / "respaldos" / "base.antes-indices-prompt11.bak"
     assert respaldo.exists()
     conn = sqlite3.connect(respaldo)
     en_respaldo = {f[0] for f in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}

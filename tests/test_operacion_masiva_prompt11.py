@@ -148,7 +148,7 @@ def test_operacion_masiva_deja_un_solo_registro_de_auditoria_y_copia_de_la_base(
     assert len(logs) == logs_antes + 1
     assert logs[0]["accion"] == "BAJA_MASIVA"
     assert "1200 dadas de baja" in logs[0]["observaciones"]
-    copias = list(db.DB_PATH.parent.glob(f"{db.DB_PATH.stem}.antes-baja-masiva-*.bak"))
+    copias = list(db.carpeta_respaldos().glob(f"{db.DB_PATH.stem}.antes-baja-masiva-*.bak"))
     assert len(copias) == 1
 
 

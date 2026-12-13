@@ -146,7 +146,7 @@ def test_migracion_pone_ahora_en_todas_copia_antes_y_es_idempotente(tmp_path, mo
 
     db._migrar_actualizado_en_vehiculos()
 
-    respaldo = tmp_path / "vieja.antes-actualizado-en-prompt11.bak"
+    respaldo = tmp_path / "respaldos" / "vieja.antes-actualizado-en-prompt11.bak"
     assert respaldo.exists()
     conn = sqlite3.connect(respaldo)
     columnas_respaldo = {f[1] for f in conn.execute("PRAGMA table_info(vehiculos)")}

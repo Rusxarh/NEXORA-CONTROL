@@ -8,6 +8,19 @@
     <a href="/consulta" class="hover:text-zinc-300 transition">Consulta</a> / <span class="text-zinc-300">Diagnóstico</span>
   </p>
 
+  {% if respaldos_viejos and respaldos_viejos.n %}
+  <section class="card border border-amber-500/40" id="aviso-copias-viejas">
+    <h2 class="text-sm font-semibold text-amber-300 mb-1">
+      {{ respaldos_viejos.n }} copia{{ 's' if respaldos_viejos.n != 1 }} vieja{{ 's' if respaldos_viejos.n != 1 }}: puedes borrarla{{ 's' if respaldos_viejos.n != 1 }}
+    </h2>
+    <p class="text-xs text-zinc-400">
+      Son copias de la base de hace más de 30 días ({{ respaldos_viejos.mb }} MB), en la carpeta
+      <span class="font-mono text-zinc-300">respaldos\viejas\</span> junto a la base. NEXORA nunca las borra
+      sola: tienen datos personales, así que bórralas tú cuando ya no las necesites.
+    </p>
+  </section>
+  {% endif %}
+
   <section class="card">
     <h2 class="text-sm font-semibold text-zinc-100 mb-1">Diagnóstico de RGM/Judicial</h2>
     <p class="text-xs text-zinc-500 mb-4">

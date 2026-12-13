@@ -111,12 +111,12 @@ def test_subir_archivo_deja_una_copia_de_seguridad_de_la_base_antes_de_cargar(cl
     admin = _crear_admin("Admin Subir Ocho", "admin.subirocho")
     _login_web(cliente, "admin.subirocho")
 
-    archivos_antes = set(db.DB_PATH.parent.glob(f"{db.DB_PATH.stem}.antes-carga-*.bak"))
+    archivos_antes = set(db.carpeta_respaldos().glob(f"{db.DB_PATH.stem}.antes-carga-*.bak"))
     r = cliente.post("/vehiculos/carga-masiva/subir-archivo",
                       files={"archivo": ("placas.txt", b"MMM444\n", "text/plain")})
     _esperar_trabajo_listo(cliente, r.json()["job_id"])
 
-    archivos_despues = set(db.DB_PATH.parent.glob(f"{db.DB_PATH.stem}.antes-carga-*.bak"))
+    archivos_despues = set(db.carpeta_respaldos().glob(f"{db.DB_PATH.stem}.antes-carga-*.bak"))
     nuevos = archivos_despues - archivos_antes
     assert len(nuevos) == 1
 

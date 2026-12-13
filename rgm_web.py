@@ -146,6 +146,8 @@ def consulta_diagnostico(request: Request, usuario_actual: dict = Depends(usuari
             "usuario_actual": usuario_actual,
             "ruta_activa": "consulta",
             "pasos": db.listar_diagnostico_rgm(50),
+            # Prompt 27 A3: "N copias viejas: puedes borrarlas" (nunca se borran solas).
+            "respaldos_viejos": db.respaldos_viejos(),
         },
     )
 

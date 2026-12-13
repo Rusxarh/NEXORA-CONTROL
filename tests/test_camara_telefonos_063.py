@@ -79,5 +79,5 @@ def test_migracion_desde_base_062_agrega_solo_lo_nuevo_con_copia(tmp_path, monke
     assert set(nexcam_db.COLUMNAS_CAMARA_063) <= columnas
     assert con.execute("SELECT brand, cam_perfil FROM nexcam_dispositivos").fetchone() == ("HONOR", "detalle")
     con.close()
-    assert len(list(tmp_path.glob("base062.antes-camara-telefonos-0.6.3.bak"))) == 1
-    assert not list(tmp_path.glob("*0.6.2.bak"))
+    assert len(list((tmp_path / "respaldos").glob("base062.antes-camara-telefonos-0.6.3.bak"))) == 1
+    assert not list(tmp_path.rglob("*0.6.2.bak"))

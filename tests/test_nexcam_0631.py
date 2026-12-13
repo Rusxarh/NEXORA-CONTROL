@@ -198,4 +198,4 @@ def test_migracion_0631_aditiva_con_copia(tmp_path, monkeypatch):
     assert set(nexcam_db.COLUMNAS_CAMARA_0631) <= existentes
     assert con.execute("SELECT brand, cam_escala FROM nexcam_dispositivos").fetchone() == ("HONOR", 0.75)
     con.close()
-    assert len(list(tmp_path.glob("base063.antes-camara-telefonos-0.6.3.1.bak"))) == 1
+    assert len(list((tmp_path / "respaldos").glob("base063.antes-camara-telefonos-0.6.3.1.bak"))) == 1

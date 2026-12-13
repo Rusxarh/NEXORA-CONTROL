@@ -666,8 +666,7 @@ def _migrar_backfill_rgm_a_vehiculos():
         try:
             import shutil
 
-            respaldo = DB_PATH.with_name(f"{DB_PATH.stem}.antes-backfill-rgm-prompt6.bak")
-            shutil.copy2(DB_PATH, respaldo)
+            shutil.copy2(DB_PATH, ruta_respaldo("antes-backfill-rgm-prompt6"))
         except Exception as e:
             print(f"AVISO: no se pudo copiar {DB_PATH.name} antes del backfill de RGM: {e}")
 
@@ -715,7 +714,7 @@ def _migrar_journal_mode_wal():
         try:
             import shutil
 
-            shutil.copy2(DB_PATH, DB_PATH.with_name(f"{DB_PATH.stem}.antes-wal-prompt8b.bak"))
+            shutil.copy2(DB_PATH, ruta_respaldo("antes-wal-prompt8b"))
         except Exception as e:
             print(f"AVISO: no se pudo copiar {DB_PATH.name} antes de activar WAL: {e}")
         conn.execute("PRAGMA journal_mode = WAL")
@@ -757,7 +756,7 @@ def _migrar_snapshots_sin_fk():
             try:
                 import shutil
 
-                shutil.copy2(DB_PATH, DB_PATH.with_name(f"{DB_PATH.stem}.antes-snapshots-sin-fk-prompt8b.bak"))
+                shutil.copy2(DB_PATH, ruta_respaldo("antes-snapshots-sin-fk-prompt8b"))
             except Exception as e:
                 print(f"AVISO: no se pudo copiar {DB_PATH.name} antes de quitar la FK de snapshots_placa: {e}")
 
@@ -792,10 +791,107 @@ def _migrar_snapshots_sin_fk():
         conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Prompt 27 A3: las copias .bak van a respaldos\ (junto a la base, ignorada
+# por git), no sueltas junto a MasterPlacas.db. Se conservan las 10 más
+# recientes; de las demás, las de más de 30 días pasan a respaldos\viejas\
+# y el Diagnóstico avisa "N copias viejas: puedes borrarlas". NUNCA se
+# borra ninguna sola: borrar es decisión de una persona.
+# ---------------------------------------------------------------------------
+
+CARPETA_RESPALDOS = "respaldos"
+CARPETA_RESPALDOS_VIEJOS = "viejas"
+RESPALDOS_A_CONSERVAR = 10
+DIAS_RESPALDO_VIEJO = 30
+_EXTRAS_SQLITE = ("-wal", "-shm", "-journal")
+
+
+def carpeta_respaldos() -> Path:
+    return Path(DB_PATH).parent / CARPETA_RESPALDOS
+
+
+def ruta_respaldo(sufijo: str) -> Path:
+    """respaldos/MasterPlacas.<sufijo>.bak (crea la carpeta si falta)."""
+    carpeta = carpeta_respaldos()
+    carpeta.mkdir(parents=True, exist_ok=True)
+    return carpeta / f"{Path(DB_PATH).stem}.{sufijo}.bak"
+
+
+def _mover_con_extras(archivo: Path, carpeta_destino: Path) -> Path:
+    """Mueve `archivo` (y sus -wal/-shm, si hay) a `carpeta_destino` sin
+    pisar nada: si el nombre ya existe allá, le agrega un número."""
+    import shutil
+
+    carpeta_destino.mkdir(parents=True, exist_ok=True)
+    destino = carpeta_destino / archivo.name
+    n = 2
+    while destino.exists():
+        destino = carpeta_destino / f"{archivo.stem}.{n}{archivo.suffix}"
+        n += 1
+    shutil.move(str(archivo), str(destino))
+    for extra in _EXTRAS_SQLITE:
+        suelto = archivo.with_name(archivo.name + extra)
+        if suelto.exists():
+            shutil.move(str(suelto), str(destino.with_name(destino.name + extra)))
+    return destino
+
+
+def mover_respaldos_sueltos() -> int:
+    """Pasa a respaldos/ las copias .bak que quedaron junto a la base (las
+    de antes del Prompt 27). Devuelve cuántas movió."""
+    base = Path(DB_PATH)
+    sueltas = sorted(base.parent.glob(f"{base.stem}.*.bak"))
+    for archivo in sueltas:
+        _mover_con_extras(archivo, carpeta_respaldos())
+    return len(sueltas)
+
+
+def rotar_respaldos(ahora: float | None = None) -> int:
+    """Deja las RESPALDOS_A_CONSERVAR más recientes en respaldos/ y pasa a
+    respaldos/viejas/ las demás que tengan más de DIAS_RESPALDO_VIEJO días.
+    No borra nada. Devuelve cuántas movió."""
+    carpeta = carpeta_respaldos()
+    if not carpeta.is_dir():
+        return 0
+    ahora = time.time() if ahora is None else ahora
+    copias = sorted(carpeta.glob("*.bak"), key=lambda p: p.stat().st_mtime, reverse=True)
+    limite = ahora - DIAS_RESPALDO_VIEJO * 86400
+    movidas = 0
+    for archivo in copias[RESPALDOS_A_CONSERVAR:]:
+        if archivo.stat().st_mtime < limite:
+            _mover_con_extras(archivo, carpeta / CARPETA_RESPALDOS_VIEJOS)
+            movidas += 1
+    return movidas
+
+
+def respaldos_viejos() -> dict:
+    """{"n": copias en respaldos/viejas/, "mb": tamaño, "carpeta": ruta}
+    para el aviso del Diagnóstico."""
+    carpeta = carpeta_respaldos() / CARPETA_RESPALDOS_VIEJOS
+    copias = list(carpeta.glob("*.bak")) if carpeta.is_dir() else []
+    return {"n": len(copias), "mb": round(sum(p.stat().st_size for p in copias) / 1048576),
+            "carpeta": str(carpeta)}
+
+
+def ordenar_respaldos():
+    """Al arrancar: mueve las sueltas y rota. Nunca impide el arranque."""
+    try:
+        sueltas = mover_respaldos_sueltos()
+        viejas = rotar_respaldos()
+        if sueltas or viejas:
+            print(f"Copias de la base: {sueltas} movida(s) a {CARPETA_RESPALDOS}/, "
+                  f"{viejas} pasada(s) a {CARPETA_RESPALDOS}/{CARPETA_RESPALDOS_VIEJOS}/.")
+        n = respaldos_viejos()["n"]
+        if n:
+            print(f"AVISO: {n} copias viejas en {CARPETA_RESPALDOS}/{CARPETA_RESPALDOS_VIEJOS}/: puedes borrarlas.")
+    except Exception as e:
+        print(f"AVISO: no se pudieron ordenar las copias de la base: {e}")
+
+
 def respaldar_base(sufijo: str):
     """
-    Copia MasterPlacas.db a MasterPlacas.<sufijo>.bak (junto a la base,
-    ignorada por git por *.bak) ANTES de una migración o de un cambio de
+    Copia MasterPlacas.db a respaldos/MasterPlacas.<sufijo>.bak (ignorada
+    por git) ANTES de una migración o de un cambio de
     datos en volumen (regla de CLAUDE.md). Usa la API de copia de SQLite
     (Connection.backup) en vez de copiar el archivo: con WAL activo, lo
     más reciente puede estar todavía en MasterPlacas.db-wal y una copia
@@ -805,8 +901,8 @@ def respaldar_base(sufijo: str):
     """
     if not Path(DB_PATH).exists():
         return None
-    destino = Path(DB_PATH).with_name(f"{Path(DB_PATH).stem}.{sufijo}.bak")
     try:
+        destino = ruta_respaldo(sufijo)
         origen = sqlite3.connect(DB_PATH)
         copia = sqlite3.connect(destino)
         try:
@@ -814,9 +910,10 @@ def respaldar_base(sufijo: str):
         finally:
             copia.close()
             origen.close()
+        rotar_respaldos()
         return destino
     except Exception as e:
-        print(f"AVISO: no se pudo copiar {Path(DB_PATH).name} a {destino.name}: {e}")
+        print(f"AVISO: no se pudo copiar {Path(DB_PATH).name} a {CARPETA_RESPALDOS}/ ({sufijo}): {e}")
         return None
 
 
@@ -1309,6 +1406,7 @@ def _migrar_resumen_estudio_prompt27():
 def inicializar_db():
     """Crea las tablas e índices si no existen, y aplica migraciones aditivas
     sobre tablas ya existentes. Es seguro llamarla varias veces."""
+    ordenar_respaldos()
     _migrar_journal_mode_wal()
     _migrar_snapshots_sin_fk()
     with get_connection() as conn:
