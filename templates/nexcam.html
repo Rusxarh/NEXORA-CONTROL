@@ -18,6 +18,7 @@
     <a href="/nexcam?tab=ya-vistas" class="btn-sm {{ 'btn-primary' if tab == 'ya-vistas' else 'btn-secondary' }}">📋 Ya vistas</a>
     <a href="/nexcam?tab=ocr" class="btn-sm {{ 'btn-primary' if tab == 'ocr' else 'btn-secondary' }}">🧠 Aprendizaje OCR</a>
     <a href="/nexcam?tab=telegram" class="btn-sm {{ 'btn-primary' if tab == 'telegram' else 'btn-secondary' }}">✈️ Telegram</a>
+    <a href="/nexcam?tab=entrenar" class="btn-sm {{ 'btn-primary' if tab == 'entrenar' else 'btn-secondary' }}">🎯 Entrenar</a>
   </div>
 
   {# ------------------------------------------------------------ Teléfonos #}
@@ -258,6 +259,67 @@
         </tbody>
       </table>
     </div>
+  </section>
+  {% endif %}
+
+  {# ------------------------------------------------------------ Entrenar (Prompt 29) #}
+  {% if tab == 'entrenar' %}
+  {% set inv = inventario %}
+  {% set ex = exportacion %}
+  {% set dia_calle = inv.desde_calle[8:10] ~ '/' ~ inv.desde_calle[5:7] ~ '/' ~ inv.desde_calle[:4] %}
+  {% if ex.en_marcha %}<script>setTimeout(function () { location.href = '/nexcam?tab=entrenar'; }, 3000);</script>{% endif %}
+  <section class="card space-y-3">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-sm font-semibold text-zinc-100">Fotos para entrenar el detector de placas</h2>
+        <p class="text-xs text-zinc-500 mt-1">
+          Copia las fotos de la calle (desde el {{ dia_calle }}) a
+          <code class="text-xs">{{ carpeta_entrenamiento }}</code>, sin GPS ni datos de la cámara, con nombre neutro,
+          pre-marcadas y listas para Label Studio. Las originales no se mueven ni se borran.
+        </p>
+      </div>
+      <form method="post" action="/nexcam/entrenamiento/exportar" class="flex items-center gap-2">
+        <label class="text-xs text-zinc-400" for="n_max">Hasta</label>
+        <input id="n_max" name="n_max" type="number" min="1" max="5000" value="{{ max_fotos }}" class="input-field text-xs py-1 w-20">
+        <span class="text-xs text-zinc-400">fotos</span>
+        <button type="submit" class="btn-primary btn-sm" {% if ex.en_marcha %}disabled{% endif %}>🎯 Exportar fotos para entrenar</button>
+      </form>
+    </div>
+
+    {% if ex.en_marcha %}
+    <p class="text-sm text-amber-300">Exportando… {{ ex.hechas }} de {{ ex.total or '?' }} fotos revisadas (empezó a las {{ ex.inicio }}).</p>
+    {% elif ex.error %}
+    <p class="text-sm text-red-400">La exportación falló: {{ ex.error }}</p>
+    {% elif ex.resultado %}
+    {% set r = ex.resultado %}
+    <div class="text-sm text-zinc-300 space-y-1">
+      <p class="text-emerald-400">✅ Lote listo: <code class="text-xs">{{ r.lote }}</code></p>
+      <p>{{ r.entrenamiento }} para entrenar · {{ r.prueba }} de prueba (nunca se entrenan) · {{ r.revisar }} para revisar (¿pantalla?)</p>
+      <p class="text-xs text-zinc-500">
+        {{ r.premarcadas }} fotos con pre-marcas ({{ r.premarcas }} rectángulos) · {{ r.enderezadas }} enderezadas ·
+        fuera: {{ r.pantalla_revisada_a_ojo }} de pantalla (revisadas a ojo), {{ r.pantalla_automatica }} de pantalla (automático),
+        {{ r.casi_duplicadas }} casi repetidas{% if r.fuera_por_limite %}, {{ r.fuera_por_limite }} por el límite{% endif %}.
+      </p>
+      <p class="text-xs text-zinc-500">Siguiente paso: abre <code class="text-xs">etiquetar.bat</code> en esa carpeta y sigue <code class="text-xs">COMO-ETIQUETAR.md</code> del lote.</p>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2 class="text-sm font-semibold text-zinc-100 mb-3">Lo que hay hoy</h2>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+      <div><p class="text-xs text-zinc-500">Lecturas con foto</p><p class="text-zinc-100">{{ inv.con_foto_vehiculo }} ({{ inv.placas_distintas }} placas distintas)</p></div>
+      <div><p class="text-xs text-zinc-500">De la calle (desde el {{ dia_calle }})</p><p class="text-zinc-100">{{ inv.fotos_calle }}</p></div>
+      <div><p class="text-xs text-zinc-500">Pruebas a la pantalla (se excluyen)</p><p class="text-zinc-100">{{ inv.fotos_pruebas_pantalla }} + {{ inv.pantallas_revisadas }} revisadas a ojo</p></div>
+      <div><p class="text-xs text-zinc-500">Espacio en disco</p><p class="text-zinc-100">{{ inv.mb_total }} MB</p></div>
+      <div><p class="text-xs text-zinc-500">Corregidas por la lista</p><p class="text-zinc-100">{{ inv.corregidas_por_lista }}</p></div>
+      <div><p class="text-xs text-zinc-500">Respuestas de operadores</p><p class="text-zinc-100">{{ inv.respuestas_operador }} ({{ inv.operador_si }} sí · {{ inv.operador_no }} no)</p></div>
+      <div><p class="text-xs text-zinc-500">Confirmadas en la lista</p><p class="text-zinc-100">{{ inv.en_lista }} ({{ inv.exactas }} exactas)</p></div>
+      <div><p class="text-xs text-zinc-500">Con recuadro de la placa</p><p class="text-zinc-100">{{ inv.con_recuadro }}{% if inv.con_recuadro == 0 %} <span class="text-xs text-zinc-500">(la app aún no lo manda)</span>{% endif %}</p></div>
+    </div>
+    <p class="text-xs text-zinc-500 mt-3">Teléfonos:
+      {% for t in inv.telefonos %}{{ t.telefono }} ({{ t.fotos }}){% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
   </section>
   {% endif %}
 

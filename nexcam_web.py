@@ -7,7 +7,8 @@ querystring (?tab=...), mismo patrón que _tabs_gestion_masiva.html.
 
 Pestañas (FASE 7: "Buscar placa" se retiró -- la cumple la ficha de
 Vehículos, /vehiculos/{placa}): teléfonos, en vivo, ya vistas,
-aprendizaje OCR, telegram.
+aprendizaje OCR, telegram, entrenar (Prompt 29: fotos listas para
+entrenar el detector de placas).
 """
 
 from typing import Optional
@@ -17,6 +18,7 @@ from fastapi.responses import RedirectResponse
 from starlette.status import HTTP_303_SEE_OTHER
 
 import database as db
+import entrenamiento
 import nexcam_db
 import nexcam_telegram
 import usuarios
@@ -24,7 +26,7 @@ from templates import templates
 
 router = APIRouter()
 
-TABS = ("telefonos", "en-vivo", "ya-vistas", "ocr", "telegram")
+TABS = ("telefonos", "en-vivo", "ya-vistas", "ocr", "telegram", "entrenar")
 
 
 TAMANO_PAGINA_EN_VIVO = 30
@@ -76,6 +78,11 @@ def nexcam_panel(
         bot = nexcam_telegram.instancia()
         contexto["bot_info"] = bot.info() if bot else None
         contexto["usuarios_disponibles"] = [u for u in db.listar_usuarios() if u["estado"] == "activo"]
+    elif tab == "entrenar":
+        contexto["inventario"] = entrenamiento.inventario()
+        contexto["exportacion"] = entrenamiento.estado_exportacion()
+        contexto["carpeta_entrenamiento"] = str(entrenamiento.CARPETA_ENTRENAMIENTO)
+        contexto["max_fotos"] = entrenamiento.MAX_FOTOS
 
     return templates.TemplateResponse(request, "nexcam.html", contexto)
 
@@ -95,6 +102,21 @@ def nexcam_asignar_usuario_telegram(chat_id: int, usuario_id: str = Form(""), us
         observaciones=f"chat_id={chat_id} -> usuario_id={nuevo_id}.",
     )
     return usuarios.redirigir_con_mensaje("/nexcam?tab=telegram", "Chat de Telegram actualizado.", "exito")
+
+
+@router.post("/nexcam/entrenamiento/exportar")
+def nexcam_exportar_entrenamiento(
+    n_max: int = Form(entrenamiento.MAX_FOTOS),
+    usuario_actual: dict = Depends(usuarios.requerir_admin),
+):
+    """Prompt 29: "Exportar fotos para entrenar". Corre en segundo plano; la pestaña muestra el avance."""
+    n_max = min(max(1, n_max), 5000)
+    if not entrenamiento.iniciar_exportacion(n_max):
+        return usuarios.redirigir_con_mensaje("/nexcam?tab=entrenar", "Ya hay una exportación en marcha.", "info")
+    db.registrar_log(usuario_actual["id"], "NEXCAM_EXPORTAR_ENTRENAMIENTO", observaciones=f"hasta {n_max} fotos")
+    return usuarios.redirigir_con_mensaje(
+        "/nexcam?tab=entrenar", "Exportando las fotos… Esta página se actualiza sola.", "info"
+    )
 
 
 @router.post("/nexcam/telefonos/{device_uuid}/autorizar")

@@ -1,0 +1,6 @@
+{
+  "nota": "Lecturas de NEXCAM revisadas a ojo el 13/12/2026 (Prompt 29). Solo números de lectura (id de nexcam_avistamientos), nada personal. 'pantalla' = foto de una pantalla (monitor, celular): nunca entra al lote.",
+  "pantalla": [332, 333, 334, 335, 336, 337, 338, 363,
+               376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393,
+               672]
+}

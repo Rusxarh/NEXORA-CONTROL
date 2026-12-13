@@ -5,3 +5,7 @@ python-multipart
 httpx
 reportlab
 openpyxl
+# Prompt 29: preparar fotos para entrenar el detector (visión clásica, sin modelos)
+opencv-python
+numpy
+pillow

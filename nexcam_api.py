@@ -345,6 +345,7 @@ async def detections_upload(request: Request, authorization: Optional[str] = Hea
             sesion, b.get("placa"), b.get("leida"), b.get("matchType"), b.get("confidence"),
             b.get("sharpness"), b.get("frames"), b.get("source"), b.get("lat"), b.get("lng"),
             b.get("ts"), b.get("snapshot_b64"), b.get("vehicle_b64"),
+            foto=nexcam_db.datos_de_foto(b),
         )
     except nexcam_db.ErrorNexcamAPI as e:
         _error_json(e)

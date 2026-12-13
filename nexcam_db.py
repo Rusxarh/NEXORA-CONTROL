@@ -192,6 +192,7 @@ def inicializar_nexcam_db():
     with db.get_connection() as conn:
         conn.executescript(SCHEMA_NEXCAM_SQL)
     _migrar_columnas_camara()
+    _migrar_recuadro_placa()
 
 
 # App 0.6.2: datos TÉCNICOS de la cámara de cada teléfono (NEXCAM → Teléfonos).
@@ -243,6 +244,55 @@ def _migrar_columnas_camara():
     with db.get_connection() as conn:
         for columna in faltan:
             conn.execute(f"ALTER TABLE nexcam_dispositivos ADD COLUMN {columna} {todas[columna]}")
+
+
+# Prompt 29 (entrenar el detector de placas): desde ahora cada lectura puede
+# traer DÓNDE está la placa en la foto del vehículo (px de la foto enviada),
+# cuánto hay que girar la foto para verla derecha (grados en sentido
+# ANTIHORARIO: 0, 90, 180, 270; el modo casco la guarda de lado) y el zoom.
+# Todo opcional: los teléfonos que no lo mandan siguen igual.
+COLUMNAS_RECUADRO = {
+    "placa_x": "INTEGER",
+    "placa_y": "INTEGER",
+    "placa_ancho": "INTEGER",
+    "placa_alto": "INTEGER",
+    "foto_rotacion": "INTEGER",
+    "zoom": "REAL",
+}
+
+
+def _migrar_recuadro_placa():
+    """Aditiva e idempotente (columnas nuevas que aceptan vacío); copia de la base antes."""
+    with db.get_connection() as conn:
+        existentes = {f["name"] for f in conn.execute("PRAGMA table_info(nexcam_avistamientos)")}
+    faltan = [c for c in COLUMNAS_RECUADRO if c not in existentes]
+    if not faltan:
+        return
+    db.respaldar_base("antes-recuadro-placa-prompt29")
+    with db.get_connection() as conn:
+        for columna in faltan:
+            conn.execute(f"ALTER TABLE nexcam_avistamientos ADD COLUMN {columna} {COLUMNAS_RECUADRO[columna]}")
+
+
+def datos_de_foto(cuerpo: dict) -> dict:
+    """
+    Lo que manda la app (opcional) sobre la foto del vehículo, validado:
+    placaRecuadro {x, y, ancho, alto} en px, rotacion (0/90/180/270) y zoom (1-10).
+    Un valor raro se ignora (nunca rechaza la lectura).
+    """
+    out = {}
+    caja = cuerpo.get("placaRecuadro") if isinstance(cuerpo, dict) else None
+    if isinstance(caja, dict):
+        vals = {k: _entero(caja.get(k), 0, 20000) for k in ("x", "y", "ancho", "alto")}
+        if all(v is not None for v in vals.values()) and vals["ancho"] > 0 and vals["alto"] > 0:
+            out.update(placa_x=vals["x"], placa_y=vals["y"], placa_ancho=vals["ancho"], placa_alto=vals["alto"])
+    rot = _entero(cuerpo.get("rotacion"), 0, 270) if isinstance(cuerpo, dict) else None
+    if rot in (0, 90, 180, 270):
+        out["foto_rotacion"] = rot
+    zoom = cuerpo.get("zoom") if isinstance(cuerpo, dict) else None
+    if isinstance(zoom, (int, float)) and not isinstance(zoom, bool) and 1 <= zoom <= 10:
+        out["zoom"] = round(float(zoom), 2)
+    return out
 
 
 def _entero(valor, minimo: int, maximo: int) -> Optional[int]:
@@ -757,7 +807,8 @@ def podar_fotos(dias: int = DIAS_RETENCION_FOTOS) -> int:
 # ---------------------------------------------------------------------------
 
 def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str], match_type, confidence,
-                            sharpness, frames, source, lat, lng, ts_ms, snapshot_b64, vehicle_b64) -> dict:
+                            sharpness, frames, source, lat, lng, ts_ms, snapshot_b64, vehicle_b64,
+                            foto: Optional[dict] = None) -> dict:
     placa = normalizar_placa(placa_raw)
     if not RE_PLACA_NEXCAM.match(placa):
         raise ErrorNexcamAPI("INVALID_PLATE", "Placa inválida.", 422)
@@ -796,6 +847,13 @@ def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str
              sharpness, frames, source, lat, lng, ts, sesion["device_uuid"], sesion["usuario_id"], sesion["nombre"]),
         )
         avistamiento_id = cur.lastrowid
+
+    # Prompt 29: recuadro de la placa, giro de la foto y zoom (si la app los manda).
+    extra = {k: v for k, v in (foto or {}).items() if k in COLUMNAS_RECUADRO}
+    if extra:
+        with db.get_connection() as conn:
+            asignaciones = ", ".join(f"{k} = ?" for k in extra)
+            conn.execute(f"UPDATE nexcam_avistamientos SET {asignaciones} WHERE id = ?", (*extra.values(), avistamiento_id))
 
     foto_placa = guardar_foto(snapshot_b64, ts, f"{avistamiento_id}_{placa}_placa")
     foto_vehiculo = guardar_foto(vehicle_b64, ts, f"{avistamiento_id}_{placa}_vehiculo")
