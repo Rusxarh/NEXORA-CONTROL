@@ -18,20 +18,26 @@ set "VENV=%RAIZ%\.venv-labelstudio"
 set "PY=%VENV%\Scripts\python.exe"
 set "ACCESO=%RAIZ%\.labelstudio-acceso.txt"
 
-if exist "%PY%" goto instalado
-echo Instalando Label Studio por primera vez (unos minutos)...
-set "BASE="
-REM Label Studio instala mejor con Python 3.12 o 3.13; si no hay, el que tenga el PC.
-for %%V in (3.12 3.13 3.11 3.14) do (
-  if not defined BASE (
-    py -%%V -c "import sys" >nul 2>&1 && set "BASE=py -%%V"
-  )
-)
-if not defined BASE set "BASE=python"
-%BASE% -m venv "%VENV%"
+if exist "%VENV%\Scripts\label-studio.exe" goto instalado
+echo Instalando Label Studio por primera vez (unos minutos, baja ~400 MB)...
+REM Label Studio necesita Python 3.12 (con 3.14 pide compilar). Se usa "uv"
+REM para bajar un Python 3.12 propio, todo dentro de esta carpeta:
+REM   .venv-uv (la herramienta), .python-uv (el Python 3.12), .cache-uv (descargas)
+set "UV=%RAIZ%\.venv-uv\Scripts\uv.exe"
+set "UV_PYTHON_INSTALL_DIR=%RAIZ%\.python-uv"
+set "UV_CACHE_DIR=%RAIZ%\.cache-uv"
+if exist "%UV%" goto hay_uv
+set "BASE=python"
+py -3 -c "import sys" >nul 2>&1 && set "BASE=py -3"
+%BASE% -m venv "%RAIZ%\.venv-uv"
 if errorlevel 1 goto sinpython
-"%PY%" -m pip install --upgrade pip
-"%PY%" -m pip install label-studio
+"%RAIZ%\.venv-uv\Scripts\python.exe" -m pip install uv
+if errorlevel 1 goto fallo_instalar
+:hay_uv
+if not exist "%PY%" "%UV%" venv --python 3.12 "%VENV%"
+if errorlevel 1 goto fallo_instalar
+REM sentry-sdk 3 no funciona con Label Studio 1.23 (no arranca): se fija la 2.
+"%UV%" pip install --python "%PY%" label-studio "sentry-sdk<3"
 if errorlevel 1 goto fallo_instalar
 
 :instalado
@@ -50,7 +56,8 @@ set "LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=%RAIZ%"
 set "LABEL_STUDIO_BASE_DATA_DIR=%RAIZ%\.labelstudio-datos"
 
 echo Abriendo Label Studio en http://localhost:8080 ...
-start "Label Studio (no cerrar mientras etiquetas)" "%VENV%\Scripts\label-studio.exe" start --port 8080 --no-browser --username "%USUARIO%" --password "%CLAVE%" --user-token "%TOKEN%" --enable-legacy-api-token
+REM iniciar_label_studio.py apaga el envio de errores y estadisticas a internet.
+start "Label Studio (no cerrar mientras etiquetas)" "%PY%" "%RAIZ%\iniciar_label_studio.py" start --port 8080 --no-browser --username "%USUARIO%" --password "%CLAVE%" --user-token "%TOKEN%" --enable-legacy-api-token
 
 "%PY%" "%RAIZ%\importar_label_studio.py" --raiz "%RAIZ%" --token "%TOKEN%" %*
 start "" http://localhost:8080
@@ -70,8 +77,8 @@ pause
 exit /b 1
 
 :fallo_instalar
-echo No se pudo instalar Label Studio con este Python.
-echo Instala Python 3.12 (gratis):  winget install Python.Python.3.12
-echo borra la carpeta "%VENV%" y vuelve a abrir este archivo.
+echo No se pudo instalar Label Studio. Revisa que haya internet y vuelve a
+echo abrir este archivo (sigue donde quedo). Si insiste, borra la carpeta
+echo "%VENV%" y prueba otra vez.
 pause
 exit /b 1

@@ -17,7 +17,13 @@ cámara y con un nombre que no dice nada. Las originales no se tocaron.
 ## Abrir Label Studio
 
 1. Abre `Documents\NEXORA\entrenamiento\etiquetar.bat` con doble clic.
-   - La primera vez instala Label Studio (unos minutos, necesita internet esa vez).
+   - La primera vez instala Label Studio (unos minutos, baja ~400 MB, necesita
+     internet esa vez). Queda todo dentro de `entrenamiento\`: `.venv-labelstudio`
+     (Label Studio), `.python-uv` (un Python 3.12 solo para él), `.venv-uv` y
+     `.cache-uv` (el instalador y sus descargas; `.cache-uv` se puede borrar después).
+     No toca el Python de NEXORA.
+   - Label Studio arranca con el envío de errores y estadísticas a internet
+     APAGADO: las fotos no salen del PC.
    - Se abre el navegador en http://localhost:8080. El usuario y la clave salen en la
      ventana negra y quedan en `.labelstudio-acceso.txt`.
 2. Entra al proyecto **Placas {{LOTE}}**. Las pre-marcas aparecen como rectángulos

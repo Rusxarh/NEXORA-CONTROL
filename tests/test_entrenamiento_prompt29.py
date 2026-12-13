@@ -188,6 +188,11 @@ def test_lote_completo_sin_datos_sensibles_ni_exif(base):
         assert (lote / nombre).is_file(), nombre
     assert (base / "entrenamiento" / "etiquetar.bat").read_bytes().count(b"\r\n") > 10  # CRLF para cmd.exe
     assert (base / "entrenamiento" / "importar_label_studio.py").is_file()
+    # Label Studio se abre por el lanzador que apaga Sentry/estadísticas, en el 8080.
+    bat = (base / "entrenamiento" / "etiquetar.bat").read_text(encoding="utf-8")
+    assert "iniciar_label_studio.py" in bat and "--port 8080" in bat and "--port 8000" not in bat
+    lanzador = (base / "entrenamiento" / "iniciar_label_studio.py").read_text(encoding="utf-8")
+    assert 'os.environ[prefijo + nombre] = ""' in lanzador and "COLLECT_ANALYTICS" in lanzador
 
     # Originales intactas (solo se copian).
     assert {p: _sha(p) for p in nexcam_db.NEXCAM_FOTOS_DIR.rglob("*.jpg")} == originales

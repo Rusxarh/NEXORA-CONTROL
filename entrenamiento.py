@@ -526,7 +526,7 @@ def _copiar_plantillas(base: Path, lote: Path) -> None:
     if guia.exists():
         texto = guia.read_text(encoding="utf-8").replace("{{LOTE}}", lote.name)
         (lote / "COMO-ETIQUETAR.md").write_text(texto, encoding="utf-8")
-    for nombre in ("etiquetar.bat", "importar_label_studio.py"):
+    for nombre in ("etiquetar.bat", "importar_label_studio.py", "iniciar_label_studio.py"):
         origen = PLANTILLAS / nombre
         if not origen.exists():
             continue
