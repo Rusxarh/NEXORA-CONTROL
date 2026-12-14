@@ -193,6 +193,7 @@ def inicializar_nexcam_db():
         conn.executescript(SCHEMA_NEXCAM_SQL)
     _migrar_columnas_camara()
     _migrar_recuadro_placa()
+    _migrar_correccion()
 
 
 # App 0.6.2: datos TÉCNICOS de la cámara de cada teléfono (NEXCAM → Teléfonos).
@@ -272,6 +273,38 @@ def _migrar_recuadro_placa():
     with db.get_connection() as conn:
         for columna in faltan:
             conn.execute(f"ALTER TABLE nexcam_avistamientos ADD COLUMN {columna} {COLUMNAS_RECUADRO[columna]}")
+
+
+# Prompt 30 (NEXCAM 0.6.5): la votación del teléfono puede CORREGIR una placa que
+# ya avisó (leyó JVY815 y, con más cuadros, resultó JVV815). La app manda la
+# lectura nueva con `reemplaza` (la placa vieja) y `reemplazaTs` (su ts): NEXORA
+# cambia ESA fila en vez de sumar otra. En `corregida_de` queda la primera
+# lectura (nada se pierde).
+COLUMNA_CORRECCION = {"corregida_de": "TEXT"}
+
+
+def _migrar_correccion():
+    """Aditiva e idempotente (columna nueva que acepta vacío); copia de la base antes."""
+    with db.get_connection() as conn:
+        existentes = {f["name"] for f in conn.execute("PRAGMA table_info(nexcam_avistamientos)")}
+    faltan = [c for c in COLUMNA_CORRECCION if c not in existentes]
+    if not faltan:
+        return
+    db.respaldar_base("antes-correccion-placa-prompt30")
+    with db.get_connection() as conn:
+        for columna in faltan:
+            conn.execute(f"ALTER TABLE nexcam_avistamientos ADD COLUMN {columna} {COLUMNA_CORRECCION[columna]}")
+
+
+def datos_de_correccion(cuerpo: dict) -> Optional[dict]:
+    """`reemplaza` + `reemplazaTs` de la app (0.6.5), validados; None si no es una corrección."""
+    if not isinstance(cuerpo, dict) or not cuerpo.get("reemplaza"):
+        return None
+    vieja = normalizar_placa(cuerpo.get("reemplaza"))
+    ts = _entero(cuerpo.get("reemplazaTs"), 1, 10**14)
+    if not RE_PLACA_NEXCAM.match(vieja or "") or ts is None:
+        return None
+    return {"placa": vieja, "ts": ts}
 
 
 def datos_de_foto(cuerpo: dict) -> dict:
@@ -808,7 +841,7 @@ def podar_fotos(dias: int = DIAS_RETENCION_FOTOS) -> int:
 
 def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str], match_type, confidence,
                             sharpness, frames, source, lat, lng, ts_ms, snapshot_b64, vehicle_b64,
-                            foto: Optional[dict] = None) -> dict:
+                            foto: Optional[dict] = None, correccion: Optional[dict] = None) -> dict:
     placa = normalizar_placa(placa_raw)
     if not RE_PLACA_NEXCAM.match(placa):
         raise ErrorNexcamAPI("INVALID_PLATE", "Placa inválida.", 422)
@@ -836,6 +869,20 @@ def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str
     vehiculo = db.buscar_placa(placa)
     en_lista = bool(vehiculo and vehiculo["estado"] == "activo")
     motivo = vehiculo["observaciones"] if en_lista else None
+
+    # Prompt 30: corrección de una lectura de ESTE teléfono que ya llegó → se cambia esa fila.
+    # Si no está (se perdió, o nunca se subió), la lectura entra como nueva.
+    if correccion:
+        with db.get_connection() as conn:
+            vieja = conn.execute(
+                "SELECT id, en_lista FROM nexcam_avistamientos WHERE device_uuid = ? AND placa = ? AND ts = ?",
+                (sesion["device_uuid"], correccion["placa"], correccion["ts"]),
+            ).fetchone()
+        if vieja:
+            return _corregir_avistamiento(
+                vieja, correccion["placa"], placa, leida_raw, match_type, en_lista, motivo, confidence, sharpness,
+                frames, source, ts, snapshot_b64, vehicle_b64, foto,
+            )
 
     with db.get_connection() as conn:
         cur = conn.execute(
@@ -866,6 +913,40 @@ def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str
 
     resultado = obtener_avistamiento(avistamiento_id)
     resultado["_ya_existia"] = False
+    return resultado
+
+
+def _corregir_avistamiento(vieja, placa_vieja: str, placa: str, leida_raw, match_type, en_lista: bool, motivo,
+                           confidence, sharpness, frames, source, ts: int, snapshot_b64, vehicle_b64,
+                           foto: Optional[dict]) -> dict:
+    """Prompt 30: la misma fila pasa a la placa corregida (y al ts nuevo: si la app reenvía
+    la corrección, la reconoce como ya recibida). `corregida_de` guarda la PRIMERA lectura."""
+    avistamiento_id = vieja["id"]
+    extra = {k: v for k, v in (foto or {}).items() if k in COLUMNAS_RECUADRO}
+    with db.get_connection() as conn:
+        conn.execute(
+            f"""UPDATE nexcam_avistamientos
+               SET placa = ?, leida = ?, match_type = ?, en_lista = ?, motivo = ?, confidence = ?,
+                   sharpness = ?, frames = ?, source = ?, ts = ?, corregida_de = COALESCE(corregida_de, ?)
+                   {''.join(f', {k} = ?' for k in extra)}
+               WHERE id = ?""",
+            (placa, normalizar_placa(leida_raw) or placa, match_type, int(en_lista), motivo, confidence,
+             sharpness, frames, source, ts, placa_vieja, *extra.values(), avistamiento_id),
+        )
+    foto_placa = guardar_foto(snapshot_b64, ts, f"{avistamiento_id}_{placa}_placa")
+    foto_vehiculo = guardar_foto(vehicle_b64, ts, f"{avistamiento_id}_{placa}_vehiculo")
+    if foto_placa or foto_vehiculo:
+        # Las fotos de la lectura vieja se quedan en disco (no se borra nada); la fila apunta a las nuevas.
+        with db.get_connection() as conn:
+            conn.execute(
+                """UPDATE nexcam_avistamientos SET foto_placa = COALESCE(?, foto_placa),
+                   foto_vehiculo = COALESCE(?, foto_vehiculo) WHERE id = ?""",
+                (foto_placa, foto_vehiculo, avistamiento_id),
+            )
+    resultado = obtener_avistamiento(avistamiento_id)
+    resultado["_ya_existia"] = False
+    resultado["_corregida"] = True
+    resultado["_estaba_en_lista"] = bool(vieja["en_lista"])
     return resultado
 
 

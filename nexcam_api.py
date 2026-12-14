@@ -345,13 +345,18 @@ async def detections_upload(request: Request, authorization: Optional[str] = Hea
             sesion, b.get("placa"), b.get("leida"), b.get("matchType"), b.get("confidence"),
             b.get("sharpness"), b.get("frames"), b.get("source"), b.get("lat"), b.get("lng"),
             b.get("ts"), b.get("snapshot_b64"), b.get("vehicle_b64"),
-            foto=nexcam_db.datos_de_foto(b),
+            foto=nexcam_db.datos_de_foto(b), correccion=nexcam_db.datos_de_correccion(b),
         )
     except nexcam_db.ErrorNexcamAPI as e:
         _error_json(e)
 
     ya_existia = det.pop("_ya_existia", False)
-    if not ya_existia:
+    corregida = det.pop("_corregida", False)
+    estaba_en_lista = det.pop("_estaba_en_lista", False)
+    # Prompt 30: una corrección (`reemplaza`) cambia la fila que ya existía. Se avisa (Telegram,
+    # RGM) solo si la placa corregida ENTRÓ a la lista; si ya lo estaba, ese aviso ya salió.
+    avisar = not ya_existia and (not corregida or (bool(det["en_lista"]) and not estaba_en_lista))
+    if avisar:
         # Actividad CAMARA: máximo una vez cada 10 min por usuario (regla
         # pedida para esta integración; camara.registrar_actividad_camara no
         # tiene ese límite por sí sola, así que se aplica aquí, sin
@@ -386,7 +391,7 @@ async def detections_upload(request: Request, authorization: Optional[str] = Hea
             except Exception:
                 pass
 
-    return {"ok": True, "id": det["id"], "enLista": bool(det["en_lista"]), "motivo": det["motivo"]}
+    return {"ok": True, "id": det["id"], "enLista": bool(det["en_lista"]), "motivo": det["motivo"], "corregida": corregida}
 
 
 _VENTANA_ACTIVIDAD_CAMARA_SEGUNDOS = 10 * 60
