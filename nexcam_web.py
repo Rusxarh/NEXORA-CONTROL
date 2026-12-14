@@ -19,6 +19,7 @@ from starlette.status import HTTP_303_SEE_OTHER
 
 import database as db
 import entrenamiento
+import nexcam_grabaciones
 import nexcam_db
 import nexcam_telegram
 import usuarios
@@ -26,7 +27,7 @@ from templates import templates
 
 router = APIRouter()
 
-TABS = ("telefonos", "en-vivo", "ya-vistas", "ocr", "telegram", "entrenar")
+TABS = ("telefonos", "en-vivo", "ya-vistas", "ocr", "telegram", "entrenar", "grabaciones")
 
 
 TAMANO_PAGINA_EN_VIVO = 30
@@ -83,6 +84,10 @@ def nexcam_panel(
         contexto["exportacion"] = entrenamiento.estado_exportacion()
         contexto["carpeta_entrenamiento"] = str(entrenamiento.CARPETA_ENTRENAMIENTO)
         contexto["max_fotos"] = entrenamiento.MAX_FOTOS
+    elif tab == "grabaciones":
+        # Prompt 31: videos y registros de la sesión que subieron los teléfonos (solo Admin).
+        contexto["grabaciones"] = nexcam_grabaciones.listar()
+        contexto["dias_grabaciones"] = nexcam_grabaciones.DIAS_CONSERVAR
 
     return templates.TemplateResponse(request, "nexcam.html", contexto)
 

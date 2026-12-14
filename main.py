@@ -28,6 +28,7 @@ import estudio_masivo
 import grados
 import nexcam_api
 import nexcam_db
+import nexcam_grabaciones
 import nexcam_telegram
 import nexcam_web
 import puente
@@ -77,6 +78,7 @@ app.include_router(gestion_masiva.router)
 app.include_router(puente.router)
 app.include_router(nexcam_api.router)
 app.include_router(nexcam_web.router)
+app.include_router(nexcam_grabaciones.router)  # Prompt 31: grabaciones de la sesión (solo Admin)
 app.include_router(rgm_web.router)
 app.include_router(inicio_web.router)
 
