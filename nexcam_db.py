@@ -875,7 +875,7 @@ def registrar_avistamiento(sesion: dict, placa_raw: str, leida_raw: Optional[str
     if correccion:
         with db.get_connection() as conn:
             vieja = conn.execute(
-                "SELECT id, en_lista FROM nexcam_avistamientos WHERE device_uuid = ? AND placa = ? AND ts = ?",
+                "SELECT id, en_lista, foto_placa, foto_vehiculo FROM nexcam_avistamientos WHERE device_uuid = ? AND placa = ? AND ts = ?",
                 (sesion["device_uuid"], correccion["placa"], correccion["ts"]),
             ).fetchone()
         if vieja:
@@ -933,10 +933,12 @@ def _corregir_avistamiento(vieja, placa_vieja: str, placa: str, leida_raw, match
             (placa, normalizar_placa(leida_raw) or placa, match_type, int(en_lista), motivo, confidence,
              sharpness, frames, source, ts, placa_vieja, *extra.values(), avistamiento_id),
         )
-    foto_placa = guardar_foto(snapshot_b64, ts, f"{avistamiento_id}_{placa}_placa")
-    foto_vehiculo = guardar_foto(vehicle_b64, ts, f"{avistamiento_id}_{placa}_vehiculo")
+    # Prompt 32: la corrección NO guarda otra copia de la foto con el nombre nuevo (quedaban
+    # N_MYL071_* y N_WYL071_* del mismo carro): si la fila ya tiene foto, se sigue usando esa.
+    foto_placa = None if vieja["foto_placa"] else guardar_foto(snapshot_b64, ts, f"{avistamiento_id}_{placa}_placa")
+    foto_vehiculo = None if vieja["foto_vehiculo"] else guardar_foto(vehicle_b64, ts, f"{avistamiento_id}_{placa}_vehiculo")
     if foto_placa or foto_vehiculo:
-        # Las fotos de la lectura vieja se quedan en disco (no se borra nada); la fila apunta a las nuevas.
+        # La fila no tenía foto: se guarda la que trae la corrección.
         with db.get_connection() as conn:
             conn.execute(
                 """UPDATE nexcam_avistamientos SET foto_placa = COALESCE(?, foto_placa),
@@ -1045,6 +1047,14 @@ def registrar_feedback_ocr(items: list, operador: str, device_uuid: Optional[str
     with db.get_connection() as conn:
         for item in items[:200]:
             leida, real, signo = item.get("leida"), item.get("real"), item.get("signo")
+            # Prompt 32: la app 0.6.6 mandaba la misma cola varias veces (105 filas, 47 distintas).
+            # La misma corrección del mismo teléfono (misma hora `ts`) cuenta una sola vez.
+            if item.get("ts") and conn.execute(
+                """SELECT 1 FROM nexcam_feedback WHERE leida = ? AND real = ? AND signo = ? AND ts = ?
+                   AND COALESCE(device_uuid, '') = COALESCE(?, '') LIMIT 1""",
+                (normalizar_placa(leida), normalizar_placa(real), -1 if signo == -1 else 1, item.get("ts"), device_uuid),
+            ).fetchone():
+                continue
             if aprender_confusion(conn, leida, real, signo):
                 aprendidas += 1
                 conn.execute(
